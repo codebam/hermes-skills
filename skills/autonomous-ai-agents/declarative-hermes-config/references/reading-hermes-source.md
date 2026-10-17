@@ -32,6 +32,12 @@ than the pin — check `pyproject.toml`'s version first. Good enough for stable
 internals (`hermes_constants.py`, `agent/reasoning_effort.py`); use Recipe A
 for anything the pin bump was about.
 
+When grepping inside a site-packages tree in the session container, root the
+grep at a subdirectory (`$SP/gateway/`, `$SP/plugins/<name>/`), not at the
+site-packages root: recursive greps from the root were observed silently
+returning empty while the identical pattern matched when rooted one level
+down.
+
 ## Recipe C — GitHub API via curl
 
 The API is rate-limited unauthenticated (60/hour), so fetch the recursive

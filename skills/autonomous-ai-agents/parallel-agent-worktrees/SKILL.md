@@ -81,11 +81,27 @@ branch, then merge behind the full gate like any other change.
    migration arrays, route tables, enum/union types, config lists — are serialization points
    even when the file is not otherwise hot: assign each child its own slot up front (an
    explicit migration number AND name, its own entry), forbid renumbering or reordering, and
-   have everyone append at a defined point so the eventual merge is a keep-both. Before
+   have everyone append at a defined point so the eventual merge is a keep-both. A shared DOC both
+   features must update (a README feature list, a changelog) is not a slot to assign: give it to
+   the parent as a post-merge commit, or land both entries in a pre-wave commit — two children
+   editing the same list conflict, and a single child only knows its own half. Before
    letting two writers share a file, measure the disjointness instead of assuming it: extract
    each change's line numbers and compare the sets. Line sets separated by several lines of
    context auto-merge; changes on adjacent lines (two settings in one config object, two arms
-   of one expression) will not — give that whole file a single writer.
+   of one expression) will not — give that whole file a single writer. For a big class or module
+   several children must extend, hand each a DIFFERENT named insertion anchor — "insert your
+   method immediately after `deleteEmail`'s closing brace", another after `#itemConditions`, a
+   third in the route region — and put that anchor in the brief with the rule to insert after
+   the closing brace it names and to reorder or reformat nothing. Distinct anchors hundreds of
+   lines apart auto-merge cleanly (three children extended one Durable Object class and one
+   route file in the same wave with zero conflicts); two children told to "append at the end"
+   of the same file will not. Verify every anchor EXISTS at the base commit before it goes in a
+   brief — grep the method name, the route string or the symbol you are naming, because an
+   anchor taken from a plan document or an earlier session may have moved or never existed, and
+   a child handed a stale anchor either misses it or invents a second home for its code. Merge
+   the branches in migration-slot order so the appended entries stay ordered in the array;
+   merging out of order lands a lower number after a higher one and the resolution has to
+   re-sort them.
 7. **Every brief is self-contained.** A child sees nothing of your conversation: repo and
    worktree paths, sandbox quirks, exact verification commands, the codebase map, style
    rules, the project's guardrails, forbidden actions, and the commit + report format.
@@ -102,11 +118,20 @@ branch, then merge behind the full gate like any other change.
    keep waiting. Use the waiting time for work that does not depend on them.
 9. **Merge one branch at a time behind the full gate.** Run typecheck + tests + build after
    EACH merge, not at the end — a red gate is trivially attributable when only one merge is
-   in flight. Run the expensive build on the integration branch, not in every child. Never
+   in flight. Run the expensive build on the integration branch, not in every child. When the
+   full gate is genuinely expensive (a multi-minute suite), TIER it rather than dropping it:
+   after each merge run what compiles everything the merge touched plus the fast unit suite,
+   and run the full suite + build once at the end of the train. The per-merge tier pins
+   cross-merge breakage on the merge that caused it, and a final red defaults to the last
+   merge — say which tier ran in the report. Never
    resolve a conflicted file by taking one whole side (`git checkout --ours/--theirs <file>`):
    that discards the hunks git already auto-merged, and the loss surfaces as a failure in a
    feature you merged EARLIER. When a resolution combines two features' hunks, re-run the
-   tests of BOTH features — the merged combination is the thing that breaks.
+   tests of BOTH features — the merged combination is the thing that breaks. An AUTO-merge
+   needs the same eye when both branches touched one function: hunks landing on opposite sides
+   of the same call (one branch's block before it, another's after) merge with no marker at all,
+   so read the resulting sequence yourself — setup → call → cleanup → capture — because git
+   flags nothing and each side's own tests pass alone.
 10. **Children commit on their branch and never push.** Merge and push decisions stay with
     the operator, and unrequested pushes are never part of the job. Require a commit after
     each coherent step rather than one at the end — a child that dies mid-task otherwise
@@ -120,7 +145,9 @@ branch, then merge behind the full gate like any other change.
     two branches meet (a producer that owns the shared constants, a consumer that renders or
     calls them), write the seam into BOTH briefs verbatim — exact column names, route paths,
     method signatures, response shapes, identifier ids — so neither child has to guess what the
-    other is building. The consumer must not import the producer's new symbol, which does not
+    other is building. Give each frozen value as the literal itself, never a prose gloss of it:
+    a brief whose literal and description disagree leaves the child to resolve the
+    contradiction by judgment, and a flagged deviation is the good case. The consumer must not import the producer's new symbol, which does not
     exist on its branch yet: have it keep that id in ONE local constant in one file, and repoint
     the constant at the shared one yourself on `main` after the merge. Both halves then
     typecheck and merge clean, and the duplication lives for exactly one merge. But a frozen seam
@@ -140,7 +167,26 @@ branch, then merge behind the full gate like any other change.
     symbols that do not exist yet. Send the consumer wave as a single-writer dispatch once the
     producer is on `main` — and when its tests pin an exact surface (a tool-name list, a route
     table) that two children would both have to edit, that shared list is one more reason to
-    serialise rather than a file to share.
+    serialise rather than a file to share. The same rule covers two items of the SAME wave that
+    genuinely integrate (one renders data the other produces): neither brief can carry it,
+    because the consumer would have to import a symbol that does not exist on its branch —
+    write that integration into the wave log as an explicit post-merge parent commit, so it
+    lands with the wave instead of being rediscovered a session later.
+
+    The same-wave case splits by size: an integration too small to brief is a post-merge parent
+    commit, but when it is feature-sized — its own routes, middleware and tests — dispatch it as
+    a ROUND-2 child once the producer's round has landed, instead of a parent commit or a seat
+    in round 1. Plan the rounds at dispatch time: round 1 the independent builders (the
+    producer among them), round 2 the integrators. Rule 12's one-local-constant trick covers
+    only a consumer that MIRRORS the producer's forms (a type, a route string, a response
+    envelope); a consumer that must IMPORT and CALL the producer's code cannot fake it locally,
+    and batching it with the producer hands it symbols that do not exist on its branch.
+    The consumer's wait is on the producer's COMMITS, not its merge: once the producer's round
+    is committed, base the consumer's worktree on the producer's branch tip
+    (`git worktree add .worktrees/<c> -b feat/<c> feat/<producer>`) and merge the producer
+    first, so the consumer builds against real symbols and merges on top of them. Say the base
+    in the consumer's brief — main does not carry the producer yet — and if review reworks the
+    producer's tip, land that rework on the consumer's branch before either merges.
 
 ## Procedure
 
@@ -160,11 +206,28 @@ branch, then merge behind the full gate like any other change.
    Read the authoritative plan for this work (`.hermes/plans/*`) and record the operator's item
    numbering in it against the plan's own section numbers: the shorthand order he names is
    usually his ranked list, not the plan's table order, and rebuilding that mapping after a
-   context compaction is pure loss.
+   context compaction is pure loss. When the wave log cites an ordered menu only by its
+   timestamp or under a bare label like "the next-batch menu", recover the menu itself from
+   session history before dispatching — search the session for the operator's order message
+   (two or three distinctive words; history search is keyword-based, and a long
+   natural-language query is the usual cause of an empty result) and read the menu message
+   immediately before it — then re-verify every item's premise at dispatch time: a menu
+   is a snapshot from when it was written, so an item can name a settings field that has since
+   been deleted, or claim a tool on a surface that never registered it (scope "parity" work by
+   the surface that actually carries the tool, not by the menu's label). Drop or re-scope the
+   stale items in the wave log with the reason instead of briefing them.
 2. **Probe the toolchain** (rule 5), in the same session as the real work so you can fix
    what it finds immediately.
 3. **Land the infrastructure on `main`**: test harness, configs, `.gitignore` entries, any
-   helper the children will call. Commit with a descriptive message.
+   helper the children will call. Commit with a descriptive message. Shared REGISTRIES both
+   children would have to touch belong here too: register both entries yourself (route table,
+   nav component, settings object literal) and, where a registry entry points at a file that
+   does not exist yet, add a minimal placeholder that compiles — each child then REPLACES its
+   own placeholder file, so no child edits the registry at all and the merge has nothing to
+   resolve there. Keep the placeholder honest ("coming soon"), never a plausible empty state:
+   a child that never lands must be visible, not silent. Settings/config keys both features
+   need get the same treatment — both keys, both normalizers, and a unit test pinning them in
+   one pre-wave commit.
 4. **Create the worktrees**, one command group per feature, and verify each one:
 
    ```bash
@@ -179,7 +242,11 @@ branch, then merge behind the full gate like any other change.
    verification commands with a requirement to report their output verbatim.
 6. **End your turn.** Merge as results arrive.
 7. **Merge each branch** (`git merge --no-ff feat/<name>`), resolving collisions as a neutral
-   arbiter (see `merge-reconciler`), then run the gate. A producer/consumer pair also needs its
+   arbiter (see `merge-reconciler`), then run the gate. If the repo signs commits or gates
+   them on commit, the MERGE COMMIT needs the same handling as any other —
+   `git -c commit.gpgsign=false merge --no-ff --no-verify <branch>` — because a merge hung at
+   pinentry or refused by the hook stalls the whole train and leaves the merge PENDING (never
+   re-run the merge; conclude with `git commit --no-verify`; see `sandbox-git-operations`). A producer/consumer pair also needs its
    wire-contract check before either half merges (rule 12) — the gate cannot see it. Fix forward
    on `main`, not on the
    child's branch. Remove the worktree once its branch is merged
@@ -215,6 +282,16 @@ uncommitted work. Recover before re-dispatching:
    remaining checklist plus the commit-after-each-step rule. Narrow scopes finish before the
    next interruption window.
 
+**The same symptom without an interruption: a completed child that never committed.** A child
+that exhausts its context can return a normal completion — its report reads done — while its
+worktree still holds the whole change uncommitted and its gates unrun, so the branch sits at the
+base commit and a merge would silently drop the feature. Run the branch-state check on EVERY
+child before the merge train, not only the ones that look interrupted (`git -C .worktrees/<n>
+log --oneline -3` still at the base commit, `status --short` showing work). When the work is
+complete, do NOT re-dispatch a finisher: run the child's gates yourself and commit it as the
+parent, then merge it with the rest — only genuinely incomplete work goes back out to a narrower
+finisher.
+
 ## Pitfalls
 
 - **Never put an unverified CLI flag in a brief.** Probe the exact command in the probe
@@ -227,7 +304,12 @@ uncommitted work. Recover before re-dispatching:
   actually needs. The rule covers a codebase premise as well: grep for the field, column or
   storage path the feature is meant to read before you describe a design around it — a brief
   that assumes "the header is already stored" when the ingest path never persists it buys the
-  child a design detour and the wave a re-brief. A premise about a CHOKE POINT needs the same
+  child a design detour and the wave a re-brief. A premise about a UI FLOW is the same class of
+  risk: before a brief promises a UX half ("the composer sends the file", "the form saves the
+  draft"), trace the actual submit chain — which route the handler posts to and what guards sit
+  in front of it — because a screen whose only submit goes through a queue or wrapper that
+  refuses the new payload ships an API-only feature with an inert UI half (a file picker no send
+  path accepts), which the child cannot see and the gate cannot catch. A premise about a CHOKE POINT needs the same
   treatment one level deeper: when the brief says "hook the single place X happens", grep every
   call site of the underlying side-effecting function and confirm they all route through it — a
   path that bypasses the choke point makes the feature silently incomplete for exactly the
@@ -238,13 +320,27 @@ uncommitted work. Recover before re-dispatching:
   tokenizer, a platform binding) is the same class of risk one level lower: probe it in the real
   runtime with a throwaway spec before a brief asserts it, and paste the measured result into the
   brief so no child re-derives it or second-guesses its design (`cloudflare-workers-testing` →
-  `references/do-sqlite-fts5.md` is an example of the evidence shape).
-- **A brief must not carry a placeholder marker — the dispatch is refused.** `delegate_task`
-  validates the goal/context text and rejects an unexpanded `<...>` template token
-  ("unexpanded template marker"); one such token aborts the whole call and every task has to be
-  re-sent. Write every list and value out (the exact columns, the exact route), and reword
-  quoted shell commands that would otherwise contain bracketed metavariables ("the paths you
-  touched", not a bracketed placeholder).
+  `references/do-sqlite-fts5.md` is an example of the evidence shape). A BINDING premise gets
+  the same grep one level out: search the test tree for the binding before briefing tests that
+  exercise it (`grep -rn "env.AI" tests/`) — a binding no existing test touches has no stub in
+  the pool, so scope that layer out of the brief and require the child to state the coverage
+  gap rather than fake an end-to-end test around it.
+- **A brief must not carry template markers — the dispatch is refused.** `delegate_task`
+  validates the goal/context text and rejects an unexpanded template token ("unexpanded
+  template marker"); one such token aborts the whole call and every task has to be re-sent.
+  TWO forms trip it: an angle-bracketed `<...>` token, and a brace-wrapped SINGLE identifier —
+  `{email_id}` was rejected outright, and a camelCase one (`{mailboxId}`, `{token}`) is the same
+  shape, not worth testing. Braces holding spaces or colons (an object example like
+  `{ filename, mimetype, size }`, a typed params list) did go through, but do not bet on the
+  pattern: write every placeholder as prose. The angle-bracket rejection is
+  lexical, not semantic — generic type names in a brief (a Vec of Piece, a map
+  keyed by String) trip it too, so spell generics in prose. Strip both forms before sending — command
+  templates ("git add with the exact paths", not a bracketed paths metavariable), route
+  examples (spell the mailbox address out, and spell a path as words rather than brace
+  segments), example values (an email fixture as `id@example.org`), and any quoted shell
+  metavariable ("the paths you touched"). The validator names a single offender per dispatch,
+  so a partial cleanup just buys another rejected call — after a rejection, scan every task for
+  both forms, not only the named one.
 - **A workspace-linked shared package merges FIRST, and its consumers re-run their gate.**
   When sibling packages compile the shared source directly (`exports` pointing at `src/`),
   a type change there lands on the consumers at merge time, not at branch time: a child that
@@ -257,6 +353,23 @@ uncommitted work. Recover before re-dispatching:
   siblings are running builds and tests at the same time, and that a timed-out or killed
   command is re-run before it is called a failure — otherwise the wave's reports fill with
   phantom breakage and children start "fixing" code that was never broken.
+- **A run's output belongs to the tree its runner NAMES — check provenance before reading any
+  result.** When a wave's agents share one terminal session, a command relying on a
+  working-directory parameter (or launched as a background job) can execute in a SIBLING's
+  directory: a full suite run this way has executed another branch's checkout, and its failures
+  were that branch's work-in-progress state — indistinguishable from a real regression until
+  Write every command as `cd <abs-worktree> && ...` in the command text rather than
+  trusting an out-of-band working directory — and where the tool has its own path flag, pass that
+  instead of leaning on cwd at all (`git -C <abs-path>` for every git call, `vitest run --root
+  <abs-path>` for a suite), because a backgrounded command can inherit a SIBLING's directory and a
+  cwd nothing asserts is a cwd that can be silently wrong — and treat a failure naming symbols or
+  files that do not exist in your tree as a provenance signal instead of a code mystery — check
+  the runner's banner (vitest's `RUN v4.x <path>` header; any tool that prints its project root)
+  and the captured log's file list before debugging. For an irreversible step (a deploy, a merge,
+  a commit) put the check inside the command itself:
+  `[ "$PWD" = "<abs-worktree>" ] || { echo WRONG-CWD; exit 1; }` — it refuses instead of acting
+  in the wrong tree. The same banner check settles which of two concurrent runs a saved log
+  belongs to.
 - **Browser-mode vitest does not run in the opensandbox container; headless Chromium does.**
   `npx vitest run` dies with `ENOSPC: System limit for number of file watchers reached` (Vite's
   watcher); `CHOKIDAR_USEPOLLING=1 npx vitest run ...` gets past that, but a browser-mode spec
@@ -311,6 +424,21 @@ uncommitted work. Recover before re-dispatching:
   state-machine hunks YOURSELF whatever the report says — an SSRF guard, an undo/restore path,
   the arm/drain handler, a fire-time re-check — because a plausible-looking implementation there
   is wrong in a way the author's own tests will not catch; skim the rest against the diffstat.
+  A grep-based check can also fail as a FALSE NEGATIVE: code that performs an effect through an
+  ORM or query-builder API (`delete(schema.emailLabels)`) never contains the raw table name, so
+  a claim like "cleanup happens in every delete path" looks false until you grep the schema
+  object and read the delete function itself.
+- **A child's out-of-scope finding is a claim too — re-derive it before acting.** A report that
+  flags a latent bug in code the child did not touch (a predicate that can never be true, a
+  lookup that always returns NULL) is worth following up, but verify it against the real source
+  first: grep the literals, the seed values and the call sites yourself. When it is real, land
+  the fix as a parent commit on the integration branch with its own test — never inside a merge
+  resolution, and not by sending it back to a child whose wave is already merged. When the
+  finding turns on PLATFORM behaviour rather than local code — a wire value the service sets
+  itself, a header it refuses — verify it against the vendor's documentation before designing
+  the fix, and cite what you read: the obvious repair is sometimes impossible (the service
+  rejects a caller-set value outright, so "fixing" it breaks every send), and the doc check is
+  what turns "apply the fix" into "state the gap and give the operator the real options".
 - **A justified change outside a child's file list is verified, not rejected.** Children
   sometimes have to touch a file the brief did not name (a shared store that must carry a new
   field, a helper the feature cannot work without). The diff check is what catches the path;
@@ -327,7 +455,10 @@ uncommitted work. Recover before re-dispatching:
 - **If a file-write tool comes back with a 0-byte file or a post-write verification error**,
   do not blind-retry: write through the shell (quoted heredoc / python with exact anchors and
   asserts) or use `scripts/fsedit.mjs`, which refuses ambiguous anchors instead of corrupting
-  a file. Give children the same fallback in their brief. The corruption can also be silent —
+  a file. For a handful of independent edits to ONE file — stripping conflict markers, a few
+  insertions — an `execute_code` block calling the `patch` helper from `hermes_tools` once per
+  edit is the smoothest variant: per-edit success reporting, no shell quoting to trip over,
+  and re-checking the file for the markers afterwards proves it clean. Give children the same fallback in their brief. The corruption can also be silent —
   a "successful" write that inserts spurious blank lines across the file — so make
   `git diff --stat` after every edit part of the brief: a diff larger than the intended change
   means `git checkout -- <file>` and redo through the shell. Recover by restoring from git

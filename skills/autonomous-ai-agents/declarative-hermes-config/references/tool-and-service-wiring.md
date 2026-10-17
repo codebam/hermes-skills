@@ -12,6 +12,7 @@ pinned source (`references/reading-hermes-source.md`).
 | Capability keys (`web.*`, `memory.*`, `agent.*`) | `home/hermes.nix` → `settings` |
 | MCP servers | `home/hermes.nix` → `mcpServers` (mirrors `config.yaml` → `mcp_servers`) |
 | Credentials → `$HERMES_HOME/.env` | `desktop/configuration/sops.nix` → secret declarations + `templates."hermes-env"` |
+| Credential for a shared service | the service's launcher in the shared import file — a runtime `/run/secrets/<name>` read, not the `.env` template (section below) |
 | Non-secret env (e.g. allowlists) | `home/hermes.nix` → `environment` |
 | Fleet-shared service definitions | `home/agents.nix`, extracted into an import file (pattern: `home/email-mcp.nix`) once more than one harness needs it |
 
@@ -28,6 +29,39 @@ A credential sitting in `secrets.yaml` does nothing until all of:
    `environmentFiles`).
 
 Verify names only: `cut -d= -f1 ~/.hermes/.env | sort`. Never print values.
+
+## Secrets → shared launcher (the email-bridge pattern)
+
+A credential consumed by a FLEET-SHARED SERVICE — one each harness spawns
+through a common launcher (`home/email-mcp.nix` → `emailMcp.runner`) — does
+not ride the `hermes-env` template: only Hermes reads that, and the other
+harnesses need the same credential. Export it in the launcher:
+
+1. Declare under `sops.secrets.<name>` as in the checklist above (owner/group
+   only; the mount point is `/run/secrets/<name>`).
+2. The launcher reads the file at RUNTIME and exports the variable the
+   service resolves — a file test, not an eval-time reference:
+
+   ```sh
+   if [ -r /run/secrets/email-api-key ]; then
+     value=$(cat /run/secrets/email-api-key)
+     if [ -n "$value" ]; then export MCP_AUTH_TOKEN="$value"; fi
+   fi
+   ```
+
+   Runtime test, never `config.sops.secrets.<name>.path` at eval time: that
+   reference fails evaluation on hosts whose sops module does not declare the
+   secret, while the `[ -r ]` form lets every host evaluate — one without the
+   secret keeps the launcher's old fallback (for the bridge, its
+   `wrangler auth token`), as does a machine before its next activation.
+3. Both harness registrations (`home/hermes.nix` `mcpServers`, `home/agents.nix`
+   dsh) already spawn the same runner, so ONE injection covers both and the
+   two declarations cannot drift — do not add per-harness `env` blocks.
+4. Verify per `nixos-flake-verify-in-sandbox` (host-shell section): lint check
+   + `nixos-rebuild build`, closure proves the launcher
+   (`nix-store -qR "$(readlink -f result)" | grep agentic-inbox-mcp`), then
+   copy the built script, `sed` the secret path to a `/tmp` fake and run both
+   branches (present → exported; absent → fallback intact).
 
 ## Credential pools: which of several keys serves
 

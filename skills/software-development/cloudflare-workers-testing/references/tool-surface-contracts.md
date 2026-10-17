@@ -87,3 +87,33 @@ difference (an agent that drafts but never sends; MCP clients that do both) expr
 named constants in one test file.
 - The test catches drift after the fact; the grep explains which side is missing it:
   `grep -nE ': defineTool' <agent file>` and `grep -nA3 'this.server.tool(' <mcp file>`.
+
+## Verifying the DEPLOYED surface from a host shell
+
+The pool proves what the CODE registers; it cannot prove what the last deploy serves. After a
+surface deploy, speak the same handshake to the live origin — initialize →
+`notifications/initialized` → `tools/list`, carrying the `mcp-session-id` header — with the
+host's wrangler OAuth token as the bearer (the operator credential `/mcp` accepts; strip the
+host's `CLOUDFLARE_*` env credentials first so wrangler answers as OAuth):
+
+```bash
+T=$(env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_API_KEY npx wrangler auth token | tail -1)
+SID=$(curl -sS -D - -o /dev/null -X POST https://<host>/mcp \
+  -H "Authorization: Bearer $T" -H "content-type: application/json" \
+  -H "accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1"}}}' \
+  | grep -i '^mcp-session-id:' | tr -d '\r' | awk '{print $2}')
+curl -sS -X POST https://<host>/mcp -H "Authorization: Bearer $T" -H "mcp-session-id: $SID" \
+  -H "content-type: application/json" -H "accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","method":"notifications/initialized"}' > /dev/null
+curl -sS -X POST https://<host>/mcp -H "Authorization: Bearer $T" -H "mcp-session-id: $SID" \
+  -H "content-type: application/json" -H "accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+  | sed -n 's/^data: //p' | tail -1 | jq -r '.result.tools[].name' | sort
+```
+
+The status codes localize failures: a **302** to the Access team domain means the path has no
+machine bypass; a bare **401** JSON means the request reached the Worker and the credential is
+what it rejected. Compare the returned names against the same EXPECTED list the pool test pins —
+the live list is what the surface actually serves, so run it before reporting a surface deploy
+as live (a marker count proves the code shipped; `tools/list` proves the surface answers).

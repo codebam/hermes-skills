@@ -18,6 +18,10 @@ Assets the browser draws OUTSIDE the page: the tab icon, pinned-tab icon, home-s
 screenshot covers them, and browsers disagree about which declaration wins — so every claim
 about them needs a measurement from a real browser, never from a proxy.
 
+Install-time assets are a different surface with a different checklist: the manifest, the PWA
+icon set and the service worker that make an app installable live in `pwa-installability`.
+This skill covers what the browser DRAWS once the assets are in place.
+
 ## When to Use
 
 - Making a favicon (or any icon the browser draws outside the page) follow light/dark mode.

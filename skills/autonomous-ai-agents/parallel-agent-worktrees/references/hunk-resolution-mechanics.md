@@ -65,7 +65,10 @@ git add <path>
 
 When both sides appended at the end of a file, git can treat the file's final line (e.g. a
 closing `});`) as common context and leave it OUTSIDE both sides of the conflict. Each side
-then ends mid-construct, and the resolution has to close both:
+then ends mid-construct, and the resolution has to close both. The shared tail can carry
+SEVERAL tokens (a template-literal terminator plus the entry's closing brace, say), and only
+the LAST kept side's tokens are there — every earlier kept side needs the full closing
+sequence restored:
 
 ```
 <theirs block text>      # ends mid-object
@@ -73,6 +76,29 @@ then ends mid-construct, and the resolution has to close both:
 <ours block text>        # also ends mid-object
 <shared tail: }>         # closes the last construct
 ```
+
+## The shared-LEADING-line case (its mirror)
+
+When both sides INSERT after a common opener (`import {`, `const X = [`, a function's first
+line), git keeps the opener outside the conflict and each side begins mid-construct. Deleting
+only the marker lines then leaves the second block without its opener and the file stops
+parsing. Restore the opener for every side after the first:
+
+```
+import {                            # shared context, outside the conflict
+<ours: symbol list + } from "a";>
+<theirs: symbol list + } from "b";>   # needs its own `import {` added back
+```
+
+The same counting applies inside a shared array or object literal: when the ours side already
+ends with the previous entry's closing brace, the insertion is only the new entry's opening
+brace. Writing both the closing and the opening brace duplicates one. Neither mistake is
+visible in a marker strip — the project's parse/typecheck is what catches them, so run it
+BEFORE staging, not at the end of the merge.
+
+Strip markers by exact line, not by prefix, and re-grep all three forms afterwards: a filter
+that removes only the outer two leaves the middle `=======` separators in place, which a grep
+for `<<<<<<<` alone will not report.
 
 ## Verify
 

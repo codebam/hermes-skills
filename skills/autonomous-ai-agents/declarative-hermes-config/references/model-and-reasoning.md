@@ -56,6 +56,13 @@ honest top tier for those routes.
   fastest way to confirm an id, its modalities, context/output limits and
   the reasoning options a model advertises. Use it before adding a
   `model_overrides` entry — only the ids the catalogs get wrong need one.
+  Field shape: limits live under `limit.context`/`limit.output` (there is no
+  top-level `context_window`/`max_output`), capability flags are
+  `reasoning`/`tool_call`/`attachment`, `reasoning_options` is the advertised
+  effort vocabulary (empty list = thinking with no wire knob), and
+  `canonical_model_id` links one model across provider namespaces (relay-flat
+  id vs vendor-prefixed id) — pin the spelling the chosen provider's own
+  catalog carries.
 - **Credentials**: opencode-go reads `OPENCODE_GO_API_KEY`; a numbered
   `OPENCODE_GO_API_KEY_2` sibling is auto-discovered into the credential
   pool, so a spent subscription rotates mid-session. Provider profiles also
@@ -71,4 +78,8 @@ route decides the wire shape (top-level `reasoning_effort`, a `thinking`
 toggle, `extra_body`), and its `default_reasoning_config` is what applies
 when the user sets nothing. Grep the profile before promising a level is
 accepted — "the model supports reasoning" and "this route sends the effort
-you asked for" are different claims.
+you asked for" are different claims. A model matching no branch falls
+through to `return {}, {}`: no knob on the wire, the server's own default
+thinking, and the global `agent.reasoning_effort` silently does nothing for
+that route. The catalog tell is `reasoning: true` with
+`reasoning_options: []` — reasoning exists, effort control does not.

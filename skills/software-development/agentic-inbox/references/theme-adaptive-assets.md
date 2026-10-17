@@ -1,4 +1,4 @@
-# Theme-adaptive assets (favicon) — wiring, engine reality, verification
+# Theme-adaptive assets (favicon, window chrome) — wiring, engine reality, verification
 
 ## What ships in this repo
 
@@ -13,6 +13,21 @@
   `<meta name="color-scheme" content="light dark">`. There is no in-app theme toggle.
 - The script must stay AFTER the icon links in `<head>` (it runs at parse time), and the links
   carry `suppressHydrationWarning` because the script changes their `href` before hydration.
+
+## Standalone window chrome (`theme-color`)
+
+The installed app's title bar is painted with `theme-color`, and a manifest can carry only ONE
+value — a light `theme_color` leaves the bar white in dark mode while the app below it goes dark.
+The head therefore carries a media-scoped pair of `<meta name="theme-color">` tags
+(`data-theme-color` with `data-light`/`data-dark`), and `SYSTEM_THEME_SCRIPT` re-points both
+their `content` AND their `media`: re-pointing only the content would leave the other tag's media
+query able to resurrect the wrong colour on a later scheme flip. Both values match the app
+header's own token, `bg-kumo-base` — `#ffffff` in light, `#0f0f0f` in dark, which is Kumo's
+`--color-kumo-base: oklch(17% 0 0)` converted through the OKLab matrix and the
+`1.055c^(1/2.4)-0.055` gamma, never eyeballed. The manifest keeps its single `#ffffff`: it
+applies only in the moment before the head parses, and a manifest cannot vary per scheme. Like
+the favicon links, the metas carry `suppressHydrationWarning` and the script must follow them in
+the head. `tests/manifest.test.ts` pins the pair and the script's re-point.
 
 ## Why per-scheme artwork is required (measured — do not relitigate)
 

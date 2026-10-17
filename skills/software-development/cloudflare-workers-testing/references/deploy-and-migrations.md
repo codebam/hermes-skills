@@ -40,6 +40,33 @@ State the consequence out loud when asked "is a migration needed?": a tenant unt
   rows plus the object keys, and the caller deletes the blobs. Reuse the key format of the
   existing manual purge route rather than deriving one.
 
+## Making one path public under Cloudflare Access
+
+An Access-protected Worker that must answer people OUTSIDE Access (a recipient-facing download
+link, a public unsubscribe page) needs two halves: the app exempts the exact path prefix in its
+own middleware, and the operator adds an Access application for that path — Access challenges at
+the edge first, so without it the Worker never sees the request. Put the policy in the deploy
+handover.
+
+The dashboard recipe (Zero Trust → Access controls → Applications → Create new application →
+Self-hosted and private → Add public hostname): same domain as the app, **Path** set to the
+prefix with a trailing wildcard (e.g. `api/v1/downloads/*`), one policy with Action **Bypass**
+and Include **Everyone**; no IdP or session duration needed. Two facts that decide the shape:
+
+- **Access policies have no path selector** — path scoping lives on the APPLICATION. Where a
+  broader application already covers the hostname, the more specific path wins and **no rule is
+  inherited** from the broader one, which is what makes a path-scoped Bypass app safe.
+- **A Bypass policy containing device-posture rules silently stops working when a Worker
+  intercepts the request** (documented product incompatibility). Keep a public path's policy
+  plain `Everyone`; if posture is genuinely needed, the docs' workaround is the Service Auth
+action instead.
+
+Verify from outside a session: the public path answers the Worker's own status (200, or its own
+404 JSON), never a redirect to `*.cloudflareaccess.com`; and any other path still gets
+challenged. A one-click "Access for Workers" app covers the whole hostname — check which hostname
+the existing app covers before concluding a bypass is needed at all (a Worker whose middleware
+fails closed protects itself even where no Access app fronts it).
+
 ## Verifying the deploy actually landed
 
 | Evidence | What it proves |

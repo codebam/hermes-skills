@@ -1,6 +1,6 @@
 ---
 name: cloudflare-workers-testing
-description: Use when testing, deploying, or verifying Cloudflare Workers and Durable Objects.
+description: Use when testing/deploying/verifying Cloudflare Workers.
 version: 1.0.0
 author: Hermes Agent
 license: MIT
@@ -16,6 +16,15 @@ metadata:
 Unit tests that mock the platform prove almost nothing in a Workers app: the bugs live in
 Durable Object SQL, storage migrations, and route wiring. Run the tests inside workerd with
 `@cloudflare/vitest-pool-workers` so DO storage, R2 and the Hono/vite worker are real.
+
+## When to Use
+
+- Writing or fixing tests for a Worker app (routes, DO storage, migrations) in the
+  `@cloudflare/vitest-pool-workers` suite.
+- Deploying a Worker and proving what the live build actually serves — markers prove what is
+  shipped, a driven browser flow proves what it does (`references/browser-e2e-verification.md`).
+- Debugging live production behavior — a stuck request, a silent client hang — with `wrangler
+  tail` request pairs and D1 write-ledger forensics (`references/live-request-forensics.md`).
 
 ## Setup
 
@@ -69,8 +78,14 @@ Durable Object SQL, storage migrations, and route wiring. Run the tests inside w
   (same-isolate stubbing), so the end-to-end path — click handler's endpoint, guard, request
   shape — can be asserted instead of faked: use the injected implementation when the stub has
   to survive isolation, the global stub when you want the request the route really makes.
-- **Mirror every binding and DO class into both configs.** A binding added only to the
-  production config makes tests fail in a way that looks like a code bug.
+- **Mirror every binding and DO class into both configs — except one whose ABSENCE is the
+  feature's off-switch.** A binding added only to the production config makes tests fail in a
+  way that looks like a code bug. The inverse is a deliberate design choice worth keeping: a
+  feature that must behave "not configured" when its binding is missing (a route answering 503,
+  a settings card hidden) stays OUT of the test config on purpose — the pool then exercises
+  that path for real, and declaring the binding turns those tests into live-call attempts. Say
+  so in a comment inside the test config, because the next wave will otherwise "fix" the
+  asymmetry in the name of this rule.
 - **Keep the suite deterministic and local**: no network, no model calls, no mail. If a test
   needs a provisioned resource (vector index, queue consumer, live API), it does not belong
   in this suite — assert at the seam instead and say so.
@@ -85,8 +100,10 @@ Durable Object SQL, storage migrations, and route wiring. Run the tests inside w
   document or an older runtime answers: write one scratch spec under `tests/` (the pool's
   include glob collects it), exercise the feature through `runInDurableObject` (DDL, writes,
   reads), read the answers, then delete the file. Surface the results by THROWING an `Error`
-  whose message carries `JSON.stringify(result)` — a failure message always reaches the
-  `vitest run` log, while console output from inside the pool worker may not. Give each
+  whose message carries `JSON.stringify(result)` — a failure message always reaches the log — or
+  print them plainly with `--silent=false --disableConsoleIntercept` on the `vitest run` command:
+  console output from inside the pool worker is hidden by default and those two flags are what
+  surface it. Give each
   statement its own try/catch so one rejection (workerd's authorizer blocks some SQLite
   functions, e.g. `sqlite_version()`) does not hide the rest of the answers. Measured DO
   SQLite full-text capabilities and the exact FTS5 recipe: `references/do-sqlite-fts5.md`.
@@ -95,13 +112,31 @@ Durable Object SQL, storage migrations, and route wiring. Run the tests inside w
   the `substr` form is exact, keeps operator input literal, and the same expression serves a
   matching `count(*)` beside the paged select (a bare `count(*)` with the select's own LIMIT
   removed gives a `totalCount` the page can trust).
+- **A DO SQL `IN (…)` list is capped at 100 bound parameters.** A lookup built from an
+  unbounded id list (attachments for a page of messages, rows for a batch) throws at bind time
+  past that ceiling, so chunk the ids at 100 per query and merge the results — the chunk size
+  is what keeps the query count bounded, and the same ceiling applies to any generated
+  parameter list.
 - **Gate order for a Workers change**: regenerate binding types (`wrangler types`) → `tsc -b`
   (or the repo's typecheck script) → `vitest run` → the app build. Run the build once on the
-  integration branch, not inside every parallel editing session.
+  integration branch, not inside every parallel editing session. A config-only commit gets the
+  same gate, not just the typecheck: the test config and the pool derive from the app config,
+  so a binding, var or route change can move which paths the suite takes — the run is what
+  proves nothing shifted.
 - **Decide whether the test tree is inside the typecheck project.** `tsc -b` only checks the
   files its project references include; when `tests/` is not listed, vitest transpiles without
   typechecking and test-side type errors surface only at runtime. Add the tree to a tsconfig or
   accept the gap deliberately.
+- **The pool cannot read repository files — inline them as `?raw` imports.** `node:fs` inside
+  workerd resolves paths but reads nothing (`no such file or directory, readAll`), so a test
+  that inspects a shipped artifact (a manifest, a service worker, an HTML head) imports it:
+  `import source from "../public/manifest.webmanifest?raw"` — vite inlines the text at
+  transform time and the string is there inside the pool. Text only: a `?raw` import of a
+  binary is UTF-8-decoded and lossy, so pin a binary artifact's CONTRACT (the sizes it
+  declares, the paths it references) rather than its bytes, or verify the bytes outside the
+  pool. And when `tests/` sits outside the typecheck project (previous bullet), `?raw` needs
+  no type declaration — but a file-editing tool's ad-hoc lint of a test file is not
+  authoritative either; only the vitest run proves it.
 - **Assert rejected requests through the route, not through the RPC rejection.** A Durable
   Object method that throws is reported by the pool a second time as an unhandled rejection,
   so `vitest run` exits non-zero even when every test passed (a synchronous throw does not
@@ -110,12 +145,48 @@ Durable Object SQL, storage migrations, and route wiring. Run the tests inside w
   the route returns — that is the contract clients depend on. Do NOT reach for
   `dangerouslyIgnoreUnhandledErrors`: it hides genuine unhandled rejections for the rest of
   the suite. Details: `references/durable-object-rpc-contracts.md`.
+- **An `email()` handler is testable without a mail platform.** Build the MIME string, hand the
+  handler a stand-in `ForwardableEmailMessage` (`{ from, to, raw: new Response(raw).body,
+  rawSize: raw.length }`, cast through `Parameters<typeof worker.email>[0]`), call
+  `worker.email(event, env, ctx)` with `createExecutionContext()`, then
+  `await waitOnExecutionContext(ctx)` so its `waitUntil` work settles before asserting. Both
+  halves matter: a delivered message can look correct while a later read of it fails.
+  `templates/inbound-mail.test.ts` is the shape. **Framing errors in the fixture read as app
+  bugs**, so build it defensively: a part's headers end with a blank line (the trailing empty
+  element in a `join("\r\n")` is what makes the second CRLF) and its body is followed by CRLF
+  before the closing boundary — one CRLF short stores a 0-byte attachment, a glued delimiter
+  leaks its bytes into the decoded content. Decode the same fixture with the parser directly (no
+  worker) against a known-good encoding before believing a surprising size or a missing payload.
+- **Pin BYTES, not size or type, when a payload crosses a decode or transcode step.** A corrupted
+  payload keeps its content type, its magic bytes at the start and a length within a byte or two
+  of the original, so a row-level assertion stays green while every consumer fails to decode it —
+  exactly how a parser that drops one byte per line stayed invisible until the stored file was
+  compared to the source. Assert byte identity for every input encoding the code accepts (base64,
+  quoted-printable, 8bit/binary/absent) in one matrix test, and drive it through the real entry
+  point rather than the helper.
 - **Errors crossing the DO RPC boundary lose their class.** A thrown subclass arrives at the
   caller as a rebuilt `Error` whose `name` is generic and whose message carries the original
   class name as a prefix (`RuleValidationError: Unknown folder: ...`), so an
   `instanceof`/`name` guard falls through and the route answers 500 instead of the intended
   400. Match the message prefix as well, and validate at the edge with a helper shared with
   the DO so bad input never becomes an RPC round-trip.
+- **Deploying from the agent sandbox: strip the environment's Cloudflare credential variables first.**
+  The host exports `CLOUDFLARE_*` credentials scoped for other work — observed sets include
+  `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_API_KEY` and `CLOUDFLARE_API_TOKEN` +
+  `CLOUDFLARE_ACCOUNT_ID` — and wrangler prefers them over the stored OAuth session, so the
+  deploy fails any worker they do not cover (`No access to the specified service`, or
+  `Failed to automatically retrieve account IDs` when nothing answers). Enumerate what THIS
+  session exports (`env | grep '^CLOUDFLARE_'`) and strip every credential var by name — do not
+  copy the previous session's list, the set changes. Confirm with the stripped environment
+  (`env -u … npx wrangler whoami` prints the OAuth identity and its scope, e.g. `workers`
+  write), then deploy as `env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_API_KEY npm run deploy` so
+  the OAuth session is the one that runs. After the deploy: `wrangler deployments list` shows
+  the new version at 100%, and for a tool surface the live `/mcp` handshake
+  (`references/tool-surface-contracts.md`) proves which tools the build actually serves.
+- **Health-check a local `wrangler dev` by CONTENT, not by status code.** Another app on the
+  machine can already own the default port, so a curl loop that stops on HTTP 200 happily
+  'confirms' whatever answered — start on an explicit free port and grep the served page for an
+  app marker before trusting it.
 
 ## Pitfalls
 
@@ -131,15 +202,28 @@ Durable Object SQL, storage migrations, and route wiring. Run the tests inside w
   exceptions when the test config carries a model binding and some code path reaches it — keep
   model calls out of tests by turning the feature off through settings data, and read the
   summary rather than the log.
+- **`fetch()` inside the pool is an OUTBOUND request, not your app.** Only `SELF.fetch` (from
+  `cloudflare:test`) reaches the Worker under test; a bare `fetch(url)` leaves the worker and can
+  return a REAL internet response — a 404 HTML page from the probe URL's actual domain reads
+exactly like your route 404ing, and one such probe nearly became a bug report. When a probe shows
+  a failure, confirm it addressed the app (`SELF`) before believing the result.
 - Tests asserting on SSR/HTML output are brittle in this pool; assert on the API response
   and the storage row instead.
 - A DO test that mutates storage in one test can leak into the next — use a fresh mailbox
   name / instance id per test rather than resetting shared state.
+- **A user-facing hang with no error is a request that never completed — localize it before
+  theorizing.** Clients usually have no request timeout, so one stalled response leaves the UI
+  waiting forever, silently; `await stub.fetch(...)` calls into a Durable Object with no timeout
+  are the first suspect in the handler. `wrangler tail` request-pair evidence (an arrival line
+  with no completion line) places the stall on a specific request, and the app's change-log
+  tables show exactly which write never happened. Recipe: `references/live-request-forensics.md`.
 
 ## Support files
 
 - `templates/vitest.config.ts` — known-good pool config (plugin API, offline-safe).
 - `templates/wrangler.test.jsonc` — slim test-only Worker config (no routes, no send binding).
+- `templates/inbound-mail.test.ts` — deliver a MIME message through a Worker's `email()` handler
+  and assert what it stored plus what a later read serves.
 - `references/durable-object-rpc-contracts.md` — how DO RPC reports rejections, what error
   identity survives the boundary, how to assert route contracts from tests, and the
   `agents`-framework `destroy()` quirk.
@@ -154,3 +238,9 @@ Durable Object SQL, storage migrations, and route wiring. Run the tests inside w
   which features a live build actually contains (deployments timeline + live-bundle fetch).
 - `scripts/live-worker-markers.py` — fetch a deployed worker's live bundle through the
   Cloudflare API and count feature markers; the evidence step before reporting a build as live.
+- `references/live-request-forensics.md` — localizing a stuck request in production: `wrangler
+  tail` request-pair analysis, no-timeout DO awaits as first suspects, D1 write-ledger
+  reconstruction, and the browser evidence worth asking for.
+- `references/browser-e2e-verification.md` — driving a headless browser (agent-browser) through
+  a file-upload/UI flow against local and live origins: hidden file inputs, eval assertions,
+  byte-identity round-trips, and evidence capture.

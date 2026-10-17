@@ -1,0 +1,220 @@
+# Starter semgrep rule pack for bug-bounty source scanning.
+# 21 rules; 19 fire against the reference fixtures in
+# references/static-scan-toolchain.md (the Python/Ruby path-traversal rules still
+# lack fixture lines — add one when you first rely on them).
+# Validate any change with the fixture acceptance run in that reference:
+# if a rule stops firing, fix the pattern, never the fixture.
+# Split into rules/<class>.yaml files, or keep as one file — semgrep accepts both.
+rules:
+  # --- SSRF ---
+  - id: h1-ssrf-python-requests-request-data
+    languages: [python]
+    severity: WARNING
+    message: Outbound HTTP request built from request data (possible SSRF).
+    patterns:
+      - pattern-either:
+          - pattern: 'requests.get(request.args.get(...), ...)'
+          - pattern: 'requests.get(request.args[...], ...)'
+          - pattern: 'requests.get(request.form.get(...), ...)'
+          - pattern: 'requests.get(request.form[...], ...)'
+          - pattern: 'requests.post(request.args.get(...), ...)'
+          - pattern: 'requests.post(request.form.get(...), ...)'
+          - pattern: 'urllib.request.urlopen(request.args.get(...), ...)'
+
+  - id: h1-ssrf-php-request-arg-fetch
+    languages: [php]
+    severity: WARNING
+    message: File/stream fetch driven by a request superglobal (possible SSRF).
+    patterns:
+      - pattern-either:
+          - pattern: 'file_get_contents($_GET[...])'
+          - pattern: 'file_get_contents($_POST[...])'
+          - pattern: 'file_get_contents($_REQUEST[...])'
+
+  - id: h1-ssrf-ruby-open-request-params
+    languages: [ruby]
+    severity: WARNING
+    message: URI.open / Net::HTTP call built from request params (possible SSRF).
+    patterns:
+      - pattern-either:
+          - pattern: 'URI.open("...#{$X}...")'
+          - pattern: 'Net::HTTP.get(URI("...#{$X}..."))'
+
+  - id: h1-ssrf-js-request-arg-fetch
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: fetch() called with a request-derived URL (possible SSRF).
+    patterns:
+      - pattern-either:
+          - pattern: 'fetch(req.query.$A, ...)'
+          - pattern: 'fetch(req.body.$A, ...)'
+
+  # --- XSS ---
+  - id: h1-xss-php-echo-request
+    languages: [php]
+    severity: WARNING
+    message: Unescaped request data echoed to the response (possible XSS).
+    patterns:
+      - pattern-either:
+          - pattern: 'echo $_GET[...];'
+          - pattern: 'echo $_POST[...];'
+          - pattern: 'echo $_REQUEST[...];'
+
+  - id: h1-xss-ruby-raw-params
+    languages: [ruby]
+    severity: WARNING
+    message: raw() / html_safe on request params (possible XSS).
+    patterns:
+      - pattern-either:
+          - pattern: 'raw(params[...])'
+          - pattern: 'params[...].html_safe'
+
+  - id: h1-xss-js-innerhtml-location
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: innerHTML/document.write fed from location data (possible DOM XSS).
+    patterns:
+      - pattern-either:
+          - pattern: '$EL.innerHTML = location.$A'
+          - pattern: 'document.write(location.$A)'
+
+  # --- SQL injection ---
+  - id: h1-sqli-python-string-built-query
+    languages: [python]
+    severity: ERROR
+    message: SQL executed with a query string built from request data (possible SQLi).
+    patterns:
+      - pattern: '$CUR.execute($Q, ...)'
+      - metavariable-regex:
+          metavariable: $Q
+          regex: '(?s).*request\.(args|form)\b.*'
+
+  - id: h1-sqli-php-string-built-query
+    languages: [php]
+    severity: ERROR
+    message: SQL query built by concatenating request data (possible SQLi).
+    patterns:
+      - pattern-either:
+          - pattern: '"..." . $_GET[...]'
+          - pattern: '"..." . $_POST[...]'
+          - pattern: '"..." . $_REQUEST[...]'
+
+  - id: h1-sqli-ruby-string-built-query
+    languages: [ruby]
+    severity: ERROR
+    message: Query string built with request interpolation (possible SQLi).
+    patterns:
+      - pattern-either:
+          - pattern: '$M.where("...#{$X}...")'
+          - pattern: '$M.find_by_sql("...#{$X}...")'
+
+  # --- Command injection / RCE ---
+  - id: h1-rce-python-os-system-request
+    languages: [python]
+    severity: ERROR
+    message: Shell command executed from request data (possible RCE).
+    patterns:
+      - pattern-either:
+          - pattern: 'os.system(request.args.get(...))'
+          - pattern: 'os.system(request.form.get(...))'
+          - pattern: 'os.system(request.args[...])'
+          - pattern: 'os.popen(request.args.get(...))'
+          - pattern: 'os.popen(request.form.get(...))'
+
+  - id: h1-rce-php-system-request
+    languages: [php]
+    severity: ERROR
+    message: Shell command executed from request data (possible RCE).
+    patterns:
+      - pattern-either:
+          - pattern: 'system($_GET[...]);'
+          - pattern: 'system($_POST[...]);'
+          - pattern: 'exec($_GET[...]);'
+          - pattern: 'shell_exec($_GET[...]);'
+          - pattern: 'passthru($_GET[...]);'
+
+  - id: h1-rce-ruby-interp-request
+    languages: [ruby]
+    severity: ERROR
+    message: Shell command built with request interpolation (possible RCE).
+    patterns:
+      - pattern-either:
+          - pattern: 'system("...#{$X}...")'
+          - pattern: 'exec("...#{$X}...")'
+
+  - id: h1-rce-go-exec-sh-c
+    languages: [go]
+    severity: ERROR
+    message: shell -c invocation executed (audit the command source for injection).
+    patterns:
+      - pattern: 'exec.Command("sh", "-c", $X)'
+
+  # --- Deserialization ---
+  - id: h1-deser-python-pickle-request-data
+    languages: [python]
+    severity: ERROR
+    message: pickle.loads on request data (possible RCE via deserialization).
+    patterns:
+      - pattern-either:
+          - pattern: 'pickle.loads(request.args.get(...))'
+          - pattern: 'pickle.loads(request.form.get(...))'
+          - pattern: 'pickle.loads(request.args[...])'
+
+  - id: h1-deser-python-yaml-request-data
+    languages: [python]
+    severity: ERROR
+    message: yaml.load on request data (unsafe loader).
+    patterns:
+      - pattern-either:
+          - pattern: 'yaml.load(request.args.get(...))'
+          - pattern: 'yaml.load(request.form.get(...))'
+
+  - id: h1-deser-php-unserialize-request
+    languages: [php]
+    severity: ERROR
+    message: unserialize() on request data (possible object injection).
+    patterns:
+      - pattern-either:
+          - pattern: 'unserialize($_GET[...])'
+          - pattern: 'unserialize($_POST[...])'
+          - pattern: 'unserialize($_REQUEST[...])'
+
+  - id: h1-deser-ruby-marshal-request
+    languages: [ruby]
+    severity: ERROR
+    message: Marshal.load on request data (possible RCE via deserialization).
+    patterns:
+      - pattern-either:
+          - pattern: 'Marshal.load(params[...])'
+          - pattern: 'Marshal.load(Base64.decode64(params[...]))'
+
+  # --- Path traversal / file inclusion ---
+  - id: h1-traversal-php-include-request
+    languages: [php]
+    severity: ERROR
+    message: include/require of a request-controlled path (possible LFI).
+    patterns:
+      - pattern-either:
+          - pattern: 'include($_GET[...]);'
+          - pattern: 'include($_POST[...]);'
+          - pattern: 'require($_GET[...]);'
+          - pattern: 'readfile($_GET[...]);'
+
+  - id: h1-traversal-python-open-request
+    languages: [python]
+    severity: WARNING
+    message: open() on a request-controlled path (possible traversal/LFI).
+    patterns:
+      - pattern-either:
+          - pattern: 'open(request.args.get(...), ...)'
+          - pattern: 'open(request.args[...], ...)'
+          - pattern: 'open(os.path.join($BASE, request.args.get(...)), ...)'
+
+  - id: h1-traversal-ruby-file-read-params
+    languages: [ruby]
+    severity: WARNING
+    message: File read built from request params (possible traversal/LFI).
+    patterns:
+      - pattern-either:
+          - pattern: 'File.read(params[...])'
+          - pattern: 'File.read("...#{$X}...")'

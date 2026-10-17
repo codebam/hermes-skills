@@ -30,7 +30,9 @@ stay in SOPS). This skill is the Hermes-specific path through them.
    free-form attrset (type check is `builtins.isAttrs`, merge is
    `lib.recursiveUpdate` across modules), serialized with `builtins.toJSON`
    and deep-merged into `config.yaml` at activation — keys you set replace
-   the same keys on disk, runtime-written keys you did not set survive.
+   the same keys on disk, runtime-written keys you did not set survive, and
+   nothing is ever deleted (removals need an activation-time prune; see
+   Pitfalls).
 2. **Never guess a key name or model id.** The flake pins
    `github:NousResearch/hermes-agent/<rev>` — a release tag normally, a full
    main commit SHA when a bump carried an upstream fix; read that exact
@@ -47,10 +49,43 @@ stay in SOPS). This skill is the Hermes-specific path through them.
    message to a file and use `git commit -F <file>`: inside a single-quoted
    `-m '...'` argument an apostrophe typed as `''` closes and reopens the
    string, so the quote vanishes and a body full of possessives needs an
-   amend. Commits are GPG-signed (`commit.gpgsign = true`); when the signing
-   path is unavailable, an unsigned commit matches existing precedent.
+   amend. Commits are GPG-signed (`commit.gpgsign = true`); from a host shell they
+   sign without a prompt only while gpg-agent's PIN cache is warm. Once the
+   cache expires gpg launches a pinentry a non-interactive session cannot
+   feed, and the sign dies with `signing failed: Timeout` — the commit does
+   NOT land and the file stays staged. So run every signing commit under
+   `timeout 60` and never read its outcome through a pipe (`git commit | tail`
+   reports the pipe's exit and hides the failure); check `git log` /
+   `git status` after. The same shape re-signs an unsigned commit once the
+   agent is warm again: `timeout 30 git commit --amend --no-edit -S` rewrites
+   it only when signing succeeds, so a timeout leaves the original standing.
+   When the agent stays cold, commit `-c commit.gpgsign=false` and report the
+   commit as unsigned rather than stalling. Confirm with `git log --format='%G?' -1`
+   (`G` is what this repo's history shows; `N` = unsigned). **Scope the commit against pre-staged work:** `git commit` takes the
+ ENTIRE index and nothing else — an edit left unstaged commits nothing
+ (`no changes added to commit`), and entries staged earlier by other
+ sessions ride along. Stage exactly the files this change touched (`git
+ add <paths>`), check `git status --short` (first column = index),
+ unstage unrelated entries first (`git restore --staged <paths>`), and if
+ something unexpected still lands, report it and offer to split rather
+ than staying silent.
 5. **Hand off the switch** — activation is the human's call: `nh os switch`
    from the repo root. State plainly what you verified and what you did not.
+
+**Restarting the consumers after a switch.** Two components, two mechanisms:
+
+- The **gateway** (`hermes gateway`: Telegram, cron, headless consumers) is a systemd
+  *user* unit: `systemctl --user restart hermes-agent.service`. Restart it after any
+  switch that changed what it reads at startup — `config.yaml` (MCP launchers, models)
+  or the `.env` credentials file.
+- The **desktop app** is NOT a systemd unit: it is `hermes-desktop` (the profile
+  binary), launched from the user's session shell (here: from viewport on tty1).
+  Restart = quit + relaunch that command. `mcp__…` tools register only at app startup,
+  so an MCP-launcher change becomes live in an open chat only after an app relaunch; the
+  app's `hermes serve` child spawns the MCP bridge processes from the freshly realized
+  config. Relaunching loses no conversations — sessions reopen from state.
+
+Order for MCP-/env-affecting changes: switch → restart the user unit → relaunch the app.
 
 **Restoring something the history removed** — a tool, a module, a setting —
 is recover-and-adapt, not rewrite: find the last living version in git
@@ -77,8 +112,17 @@ desktop package, so one rev moves both.
    that node.
 3. **Diff the consumed build surface.** List upstream commits touching `nix/`
    since the old pin (`GET /repos/.../commits?path=nix/&since=<old rev
-   date>`); if `nix/desktop.nix` changed, re-check the electron-headers
-   workaround in `home/hermes.nix` against it before trusting the bump.
+   date>`). Any local re-call of an upstream `nix/*.nix` file is a standing
+   breakage risk: the file's argument list can change with no deprecation, and
+   `pkgs.callPackage` cannot supply an argument upstream computes in its own
+   `let` block. Read the new argument list against the call in
+   `home/hermes.nix`; when upstream has absorbed the defect the re-call
+   patched (the Electron headers workaround's reason disappeared once the
+   build switched to nixpkgs' own `electron.headers`), delete the override and
+   let `programs.hermes-agent.desktop.package` default to the package's
+   `hermesDesktop` passthru instead of teaching a dead workaround a new
+   argument. Triage procedure: skill `nixos-flake-maintenance`, flake-input
+   section.
 4. **Verify.** All three host toplevels evaluate against the new lock, then
    build both packages in the osb-work sandbox:
 
@@ -110,9 +154,15 @@ Same rules, different surfaces: web search/extract backends, MCP servers,
 and memory flags are `settings` keys in `home/hermes.nix`; credentials flow
 through `desktop/configuration/sops.nix`; fleet-shared services are defined
 once in `home/agents.nix` and consumed through a shared import file (pattern:
-`home/email-mcp.nix`). Full checklist — secret→`.env` wiring, backend
-selection precedence, MCP registration and probing, memory flags and standing
-facts: `references/tool-and-service-wiring.md`.
+`home/email-mcp.nix`). A credential that a shared service's LAUNCHER needs
+(the email bridge's bearer) is exported by the launcher at runtime — a
+`[ -r /run/secrets/<name> ]` test around the export, the old fallback left
+intact — never through the `.env` template and never as an eval-time
+`config.sops.secrets` reference, so a host that does not declare the secret
+still evaluates and keeps its fallback. Full checklist — secret→`.env` wiring
+(and the shared-launcher variant), backend selection precedence, MCP
+registration and probing, memory flags and standing facts:
+`references/tool-and-service-wiring.md`.
 
 Three shape-deciding rules:
 
@@ -158,9 +208,20 @@ and the model ids each provider accepts on this box:
   `/nix/store/*nixfmt*/bin/nixfmt --check <file>`,
   `/nix/store/*deadnix*/bin/deadnix --fail <file>`,
   `/nix/store/*statix*/bin/statix check <file>`. All three parse the file, so
-  a clean run is real syntax evidence. Several nixfmt versions coexist in
-  the store — run `--check` on an untouched file first as a control; the
+  a clean run is real syntax evidence. Several nixfmt versions coexist in the
+  store — run `--check` on an untouched file first as a control; the
   version that passes there is the one the tree is formatted with.
+- **On a host shell the repo's own gates run — prove the artifact through the
+  closure, never by mtime.** `nix build .#checks.x86_64-linux.lint` is the
+  flake's lint check in one command; `nixos-rebuild build --flake
+  .#nixos-desktop` evaluates and builds without activating. `ls -td
+  /nix/store/*-<name>` does NOT name the newest artifact — store paths carry
+  epoch mtimes, so the sort is arbitrary and readily lists a stale copy;
+  prove what the built system ships with `nix-store -qR "$(readlink -f
+  result)" | grep <name>`. Then exercise the built script itself: copy it out
+  of the store, `sed` any absolute path it reads (`/run/secrets/<name>` → a
+  `/tmp` fake), and run both branches (input present → exported; absent →
+  fallback intact) before claiming the wiring works.
 - **A settings-only change cannot fail option eval** (the type is free-form),
   but a wrong model id or provider still ships a broken default — confirm the
   id against the pinned catalog or `https://models.dev/api.json`.
@@ -178,22 +239,55 @@ and the model ids each provider accepts on this box:
   (e.g. a string spliced into an instruction-file derivation, an attribute
   a consumer reads in another module) stay unchecked, and a missing export
   can pass this eval and then fail `nh os switch`. Finish with a full-force
-  eval of `...config.system.build.toplevel.drvPath` (~1 min; evaluation and
-  instantiation only — no builders run, so it stays within the no-build-on-
-  agent-touched-trees rule) — it forces the whole configuration graph and is
-  what the build actually gates on. Evaluation needs a writable store: from
-  the sandbox container `nix eval` dies with `remounting /nix/store writable:
-  Operation not permitted`, so this is a host-shell/`osb-work` gate — when
-  neither is reachable, report the eval as not run instead of dressing up
-  parse/lint as one.
-- **A backend plugin's built Python can be probed byte-exact.** The plugin
+  eval of `...config.system.build.toplevel.drvPath` — it forces the whole
+  configuration graph and is what the build actually gates on. On a host
+  shell that is evaluation and instantiation only (~1 min, no builders run,
+  staying within the no-build-on-agent-touched-trees rule). From the session
+  container's redirected store it is NOT completable in-session: the eval
+  must realize a from-source bootstrap (mes) that no reachable cache serves —
+  with `--option max-jobs 0 --option extra-substituters
+  'http://nixos-desktop:5000 https://cache.nixos.org'` it fails fast with
+  `unable to start any build` (source tarballs substitute; mes does not).
+  When that happens, report the full-force eval as attempted-not-completed
+  and leave the gate to the user's `nh os switch`. Evaluation needs a writable store: plain
+  `nix eval` in the sandbox dies with `remounting /nix/store writable:
+  Operation not permitted`, so this is normally a host-shell/`osb-work` gate.
+  A **redirected local store** is the sandbox escape hatch —
+  `nix --store 'local?store=/tmp/nixstore&state=/tmp/nixvar&log=/tmp/nixlog'
+  --option build-users-group '' --option sandbox false eval --impure ...`
+  evaluates the dirty flake here (a `--store /tmp/root` form instead forces
+  sandboxing, which the container cannot do), and
+  `--option extra-substituters 'http://nixos-desktop:5000'` reaches the
+  host's own binary cache over the tailnet. **Stage new files before
+  evaluating:** a git flake's source copy omits untracked files, so an eval
+  of a fresh module dies with `getting status of '…-source/<file>': No such
+  file or directory` until the file is `git add`ed — the failure is the
+  copy, not the config. Two flag gotchas in the store's
+  Lix (2.95.2): `--impure`, `--no-write-lock-file` and `--override-input` are
+  *subcommand* flags (`nix eval --impure …`), not global ones — before the
+  subcommand they die with `unrecognised flag`; and there is no
+  `--eval-store`, so `builtins.fetchTarball` can still resolve against the
+  host's `/nix/store` copy of a source and then report it as "not in the Nix
+  store" (fetch the tarball with curl, extract, `nix store add-path` it, and
+  import that path instead). Two limits to report rather than
+  fight: ~10 flake inputs fetched from GitHub can hit HTTP 429 (override one
+  with `--override-input <name> path:<local extract>` when it does), and the
+  locked nixpkgs rev's bootstrap toolchain is often on *no* reachable cache,
+  so instantiation works while a real build does not. When the eval cannot be
+  run at all, report it as not run instead of dressing up parse/lint as one.
+- **A plugin's text can be probed byte-exact before any build.** The plugin
   text is a `writeTextFile` derivation input: pull it out with
   `osb-work ... -- base64 -w0 <built>/__init__.py`, diff against a local
   extraction, and/or import the byte-identical copy in the pinned venv
   (`agent.terminal_env_registry.register_provider` plus the real
   `tools.terminal_tool` helpers) to exercise core keying and env semantics
   without a switch. `osb-work start` / `exec` / `stop` keeps one sandbox
-  alive when one step's output (a build path) feeds the next.
+  alive when one step's output (a build path) feeds the next. Evaluation
+  alone is enough for the text itself: `nix derivation show <src.drv>` lists
+  the `writeTextFile` inputDrv, and that drv's `env.__json` (structured
+  attrs) carries `text` in full — dump it and diff against the tested
+  source; for an interpolated module the only expected delta is the
+  `${...}` constants, which the same dump then shows resolved.
 - **`hermes doctor` is the non-interactive status surface** — it prints the
   active web search/extract providers, enabled toolsets, and gated features.
   `hermes tools` refuses non-TTY runs, so unlike `hermes config get <section>`
@@ -225,8 +319,12 @@ and the model ids each provider accepts on this box:
   body. `bash -n` plus shellcheck on that text are the build's own
   checkPhase, so they can run before any store build.
 - **An env/credential change is live only when the file AND the process agree.**
-  `$HERMES_HOME/.env` is written at activation and read at process start, so
-  verify by comparing its slots against `/run/secrets/<name>` as equality
+  `$HERMES_HOME/.env` is written at activation and read at process start —
+  written as a fresh `install` of the module's `environment` attrset plus the
+  appended sops template, so a value written into it at runtime (a `/sethome`,
+  a `hermes config set`) does not survive the next activation; pin durable
+  values in the module (`environment` for non-secrets, the sops template for
+  secrets). Verify by comparing its slots against `/run/secrets/<name>` as equality
   booleans (never print values) and the file's mtime against the consumers'
   start times (`systemctl --user show hermes-agent.service -p
   ExecMainStartTimestamp`; the desktop process). File older than the commit that
@@ -269,13 +367,46 @@ and the model ids each provider accepts on this box:
   per-task effort. They are separate keys — pick deliberately.
 - **A committed config change does not touch running sessions.** Open
   chats, including a desktop tab, keep their session model until reset or
-  replaced by a new session.
-- **Native memory is off on this host by design.** The always-on facts live
-  in `home/hermes.nix` (`agent.environment_hint` / `coding_instructions`),
-  durable facts in the shared agent-memory graph (`home/agent-memory.nix`;
-  `mcp__memory__*` tools registered via `services.hermes-agent.mcpServers`).
-  New sessions do not load `MEMORY.md` / `USER.md` — edit the standing-facts
-  block for always-on changes instead of writing memory files.
+  replaced by a new session. MCP-tool registration and MCP-launcher paths are read at
+  process start, so making a wiring change live for a running consumer means restarting
+  it — which consumer and how is the restart note under Procedure.
+- **Removing a key from the flake does not remove it from the live
+  document.** The activation merge is add/override only, so a key an
+  earlier activation wrote — a dropped provider under `providers.*`, say —
+  survives every later switch and keeps displaying (desktop picker
+  included). Pair every removal with an idempotent activation-time prune:
+  `home/agents.nix`'s `dshCrofCleanup` / `hermesCrofCleanup` pattern — `yq
+  -i 'del(<dotted path>)'` on the live file, ordered after that harness's
+  setup entry (`dshSettings` / `hermesAgentSetup`) and guarded with an
+  existence check (`[ -f "$HOME/.hermes/config.yaml" ]`): the prune runs on
+  every host that imports the module, but the document only exists where the
+  setup entry created it, and `yq -i` errors on a missing file — a missing
+  document must not fail the activation (create/clean pairs stay symmetric
+  across hosts). The same merge rule
+  applies to dsh's `settings.yaml`; `hermes-agent`'s own fragment for this
+  host is `/nix/store/*-hermes-config.yaml` — the realized one referenced
+  by `hermesAgentSetup` names the tree the last switch actually built.
+- **Native memory is off on this host by design, and the graph is the
+  memory.** The always-on facts live in `home/hermes.nix`
+  (`agent.environment_hint` / `coding_instructions`); durable facts live in
+  the shared agent-memory graph (`home/agent-memory.nix`), which Hermes
+  reaches two ways: `mcp__memory__*` tools registered via
+  `services.hermes-agent.mcpServers`, and a native memory provider
+  (`home/hermes-agent-memory.nix`) that recalls entries before every turn
+  and asks for a review every ten turns. New sessions do not load
+  `MEMORY.md` / `USER.md` — edit the standing-facts block for always-on
+  changes, the graph for durable knowledge.
+- **A memory provider is the only way to make recall automatic, and it has
+  to be an entry-point package.** `settings.memory.provider` selects one
+  external provider by name; a *directory* plugin is discovered under its
+  `nix-managed-` symlink, so it can never match that name — install the
+  provider through `extraPythonPackages` with a
+  `hermes_agent.memory_providers` entry point (built with the venv's
+  python312; the module enforces the interpreter). Providers load
+  independently of `memory_enabled`, get `prefetch()` / `queue_prefetch_all()`
+  around every turn, and get **no** background-review fork (that nudge is
+  gated on the native store), so any review cadence has to ride the
+  provider's own prefetch output. Live shape: `home/hermes-agent-memory.nix`.
 - **A plugin terminal backend that mounts a workspace must be
   session-isolated.** Core keys the container cache by the ambient session
   context (`tools.terminal_tool._resolve_container_task_id` ->

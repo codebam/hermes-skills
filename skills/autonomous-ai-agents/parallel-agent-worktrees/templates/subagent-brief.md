@@ -19,7 +19,10 @@ Do not touch <lockfiles / manifests>.
 TOOLCHAIN (verified, exact commands):
 - `<typecheck command>` (must exit 0)
 - `<test command>` (must pass; keep existing tests green; add <tests/path>)
-- Do NOT run `<expensive command>` — the parent runs it after merging.
+- Do NOT run `<expensive command>` — the parent runs this after merging.
+- Run every command as `cd <YOUR WORKTREE> && <command>` and confirm the runner's banner
+  names YOUR worktree (vitest prints `RUN v4.x <path>`) before trusting any output — in a
+  wave a command can otherwise execute in a sibling worktree's directory.
 
 CODEBASE MAP: <files the child must read first, one clause each: where routes live, where
 storage lives, where shared logic lives, where UI lives, the conventions to follow.>
