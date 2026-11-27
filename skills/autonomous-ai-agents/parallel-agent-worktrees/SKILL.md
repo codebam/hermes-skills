@@ -370,7 +370,7 @@ finisher.
   `[ "$PWD" = "<abs-worktree>" ] || { echo WRONG-CWD; exit 1; }` — it refuses instead of acting
   in the wrong tree. The same banner check settles which of two concurrent runs a saved log
   belongs to.
-- **Browser-mode vitest does not run in the opensandbox container; headless Chromium does.**
+- **Browser-mode vitest did not run in the removed OpenSandbox container; headless Chromium did.**
   `npx vitest run` dies with `ENOSPC: System limit for number of file watchers reached` (Vite's
   watcher); `CHOKIDAR_USEPOLLING=1 npx vitest run ...` gets past that, but a browser-mode spec
   still fails to launch a browser through Playwright. Make the typecheck (svelte-check / tsc) the

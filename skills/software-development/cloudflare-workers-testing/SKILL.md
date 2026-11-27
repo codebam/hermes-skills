@@ -170,12 +170,29 @@ Durable Object SQL, storage migrations, and route wiring. Run the tests inside w
   `instanceof`/`name` guard falls through and the route answers 500 instead of the intended
   400. Match the message prefix as well, and validate at the edge with a helper shared with
   the DO so bad input never becomes an RPC round-trip.
+- **Static hosting has two hard walls: 25 MiB per file, and no `Content-Encoding` you set yourself.**
+  Pages and Workers static assets both reject any single file over 25 MiB, and the edge strips
+  `Content-Encoding` set through `_headers` *or* through a Pages Function — so a pre-gzipped
+  asset is delivered as gzip bytes under its declared type and dies at the consumer (a WASM
+  build fails with `expected magic word 00 61 73 6d, found 1f 8b`). Anything that big belongs
+  in R2 with the consumer pointed at it. A `curl` that sends `Accept-Encoding: gzip` shows the
+  header present while the browser still fails, so verify compression through a real browser,
+  never through curl. Worked example of the split (WASM on R2, shell on Pages): the
+  `godot-mcp-project` skill's web-export-hosting note.
+- **`wrangler r2 object put` writes to a LOCAL simulated bucket unless you pass `--remote`.** It
+  prints "Upload complete" either way, so the omission looks like a successful upload and a 404
+  on the public URL is the first evidence. `wrangler r2 bucket cors set` is the mirror image: it
+  rejects `--remote` and prints its help text instead of erroring, which reads as a usage mistake
+  rather than a flag conflict.
 - **Deploying from the agent sandbox: strip the environment's Cloudflare credential variables first.**
   The host exports `CLOUDFLARE_*` credentials scoped for other work — observed sets include
   `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_API_KEY` and `CLOUDFLARE_API_TOKEN` +
   `CLOUDFLARE_ACCOUNT_ID` — and wrangler prefers them over the stored OAuth session, so the
   deploy fails any worker they do not cover (`No access to the specified service`, or
-  `Failed to automatically retrieve account IDs` when nothing answers). Enumerate what THIS
+  `Failed to automatically retrieve account IDs` when nothing answers). A token scoped for
+  Workers 403s on Pages and R2 as a bare `Authentication error`, which reads like the product
+  being unavailable rather than a narrow credential — check `whoami` in both modes before
+  concluding a service is not enabled. Enumerate what THIS
   session exports (`env | grep '^CLOUDFLARE_'`) and strip every credential var by name — do not
   copy the previous session's list, the set changes. Confirm with the stripped environment
   (`env -u … npx wrangler whoami` prints the OAuth identity and its scope, e.g. `workers`

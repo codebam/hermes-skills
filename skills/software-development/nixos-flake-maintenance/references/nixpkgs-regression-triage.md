@@ -122,3 +122,35 @@ git -C /persistent/etc/nixos worktree remove --force /tmp/lab
 ```
 
 Known pre-existing trap the lab exposes: forcing a scope attr a repo overlay aliases into top-level `pkgs` (`pkgs.colmena`, `nix-fast-build`, `nixpkgs-review`) hits `infinite recursion encountered` inside nixpkgs' lix scope — its wrappers read their deps back out of the package set that now contains the alias. It recurses on committed HEAD too, and nothing in the config references those attrs; `nix-eval-jobs` is the one that forces cleanly. Never use the recursing attrs as a verification gate.
+
+## 6. Rust build script wants a "system" library
+
+Symptom: after a bump a `buildRustPackage` package fails inside a
+dependency's build script, not in its own code — e.g. `AWS_LC_SYS_USE_SYSTEM=1
+requires a system-installed AWS-LC, but none was found` from aws-lc-sys,
+or a link line with `-l<lib>` that no buildInput provides.
+
+Grep `$np/pkgs/build-support/rust/default-crate-overrides.nix` for the crate
+name first: nixpkgs sets that env itself (aws-lc-sys >= 0.42 gets
+`buildInputs = [ aws-lc ]` plus `env.AWS_LC_SYS_USE_SYSTEM = 1`). The trap is
+that a crate override's `buildInputs`/`nativeBuildInputs` do NOT reach a
+cargo (`buildRustPackage`) build — only its `env` does. The build script is
+thus told to use a system library that is never in the sandbox, and it panics
+before compiling anything. Working packages list the library themselves
+(`apt-swarm`, `adguardian`: `aws-lc` in the derivation's buildInputs, not in
+the crate override).
+
+Fix at the derivation level, leave the crate override alone:
+
+```nix
+pkgs.<pkg>.overrideAttrs (old: {
+  buildInputs = (old.buildInputs or [ ]) ++ [ pkgs.<lib> ];
+})
+```
+
+Then build that single package before rebuilding a system, and read the build
+script's own probe output — it names every candidate directory it rejected
+and why, which is what distinguishes "library missing" from "library present
+but wrong headers". Check the multi-output case first: headers normally live
+in `dev`, and a `dev` output nothing has depended on yet does not exist in
+the store until something asks for it (`ls -d /nix/store/*-<pkg>-<ver>-dev`).

@@ -10,8 +10,10 @@ platforms: [linux, macos]
 Hermes runs shell commands through pluggable terminal backends. Built-ins
 (`local`, `docker`, `singularity`, `modal`, `managed_modal`, `daytona`,
 `vercel_sandbox`, `ssh`) live under `tools/environments/`; anything else is a
-plugin. Sean's OpenSandbox backend (`/persistent/etc/nixos/home/hermes-opensandbox.nix`
-+ `home/opensandbox-exec.nix`) is a worked example of everything below.
+plugin. Sean's OpenSandbox backend (`home/hermes-opensandbox.nix` +
+`home/opensandbox-exec.nix`, since removed with the platform) was a worked
+example of everything below; recover those files from the git history of
+`/persistent/etc/nixos` if a container backend comes back.
 
 ## Mechanics
 
@@ -77,7 +79,8 @@ plugin. Sean's OpenSandbox backend (`/persistent/etc/nixos/home/hermes-opensandb
   run-parts' `^[a-zA-Z0-9_][a-zA-Z0-9._-]*\.sh$`).
 - Shell sessions created before a setup change keep the old shape (sandboxes
   are reused by key); `--destroy` the old sandbox to pick up a fix.
-- OpenSandbox/execd specifics: per-command server-side timeout =
+- OpenSandbox/execd specifics (historical — that backend is gone): per-command
+  server-side timeout =
   `RunCommandOpts.timeout` (timedelta); killed commands surface as
   `CommandExecError` with a negative value → map to rc 124 + a stderr note.
   State (`.id`/`.lock`) lives under `~/.local/state/opensandbox/<namespace>/`,

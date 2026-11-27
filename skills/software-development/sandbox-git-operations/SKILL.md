@@ -11,13 +11,13 @@ metadata:
     related_skills: [github-pr-workflow, github-auth]
 ---
 
-# Git operations from the agent sandbox
+# Git operations from an agent session
 
-Commits and pushes run from the OpenSandbox terminal backend. Two structural constraints
-shape every git command there: **interactive prompts cannot be answered** (no UI process for
-pinentry, and the YubiKey needs Sean physically) and **system config living in `/nix/store`
-can fail ownership checks** inside the container. Both manifest as hangs or opaque `fatal:`s
-rather than clean errors, so bound the commands and bypass the right layer.
+Commits and pushes now run on the host shell: the OpenSandbox terminal backend
+was removed. The signing constraints below still hold (interactive pinentry
+cannot be answered from an agent turn), but the container-only `/nix/store`
+ownership problems no longer apply — if a `git` command fails with them, you
+are looking at historical notes, not the current environment.
 
 ## When to Use
 
@@ -38,7 +38,9 @@ rather than clean errors, so bound the commands and bypass the right layer.
   failed: Timeout` and `fatal: failed to write commit object` (exit 128), with the changes
   still staged. Pinentry opened on a terminal nobody can see; this happens on the host shell
   too, so a non-sandboxed session is no more likely to sign — retry once bounded, then commit
-  with `--no-gpg-sign`.
+  with `--no-gpg-sign`. With no pinentry installed at all it fails *immediately* instead of
+  hanging (`error: gpg failed to sign the data` plus a `[GNUPG:] KEY_CONSIDERED` line), which
+  is the same conclusion reached faster — do not read the fast failure as a corrupt key.
 - **Merge commits sign and gate too.** `git merge` under `commit.gpgsign` hangs
   at pinentry exactly like a commit, and a repo's pre-commit hook runs on the
   merge commit as well: a merge train lands each branch with
@@ -47,8 +49,9 @@ rather than clean errors, so bound the commands and bypass the right layer.
   leaves the merge PENDING — `MERGE_HEAD` present, status says "you are still
   merging" — and the conclusion is `git commit --no-verify`, never a re-run of
   the merge. Never pipe a commit or merge
-  into a truncating filter: the pipeline's exit code is the filter's, which
-  hides the refusal and the train rolls on over an unmerged tree — read
+  into a truncating filter, and never pass `-q`: the pipeline's exit code is the
+  filter's, and `-q` swallows the refusal's message, so either way the train
+  rolls on over an uncommitted tree — read
   `git log -1` after each one instead.
 - Bound every commit: `timeout 30 git commit …`. A killed attempt leaves the changes STAGED
   with no commit — re-run the commit; do not re-stage or conclude git is broken. If a stale
@@ -64,9 +67,13 @@ rather than clean errors, so bound the commands and bypass the right layer.
   plainly that the new one is unsigned so he can re-sign it later
   (`git commit --amend --no-edit -S` from a session with the key at hand).
 
-## Pushes: bypass the system ssh config
+## Pushes: container-only ssh workaround (historical)
 
-- Symptom: `Bad owner or permissions on /nix/store/…-systemd-…/ssh_config.d/20-systemd-ssh-proxy.conf`
+- This applied inside the removed OpenSandbox container; on the host shell the
+  system ssh config is normal and `-F /dev/null` is not needed and can lose
+  your `IdentityFile` settings. Only reach for it if a container backend
+  returns.
+- Symptom there: `Bad owner or permissions on /nix/store/…-systemd-…/ssh_config.d/20-systemd-ssh-proxy.conf`
   followed by `fatal: Could not read from remote repository` — the system config `Include`s a
   file whose container-mapped ownership ssh rejects. It is not an auth problem.
 - Fix: run fetch/push with a minimal ssh config:

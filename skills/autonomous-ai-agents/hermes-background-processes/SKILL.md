@@ -7,7 +7,7 @@ license: MIT
 metadata:
   hermes:
     tags: [background-process, monitoring, logs, builds, process-manage]
-    related_skills: [hermes-session-watch, nixos-flake-verify-in-sandbox]
+    related_skills: [hermes-session-watch]
 ---
 
 # Supervising background processes
@@ -15,7 +15,7 @@ metadata:
 ## When to Use
 
 - A build, scan, sync, render or test suite runs via
-  `terminal(background=true)` / `osb-work exec` and someone needs to know
+  `terminal(background=true)` and someone needs to know
   whether it is healthy, stuck, or done.
 - A heartbeat notice ("still running after Nm") arrives and you must judge it
   without asking.
@@ -70,8 +70,7 @@ cache supplied), `building '…'` (the current wave), `error` minus `ignored`
   worker can outlive the kill — and if it holds shared locks (nix store locks,
   build scratch dirs) the NEXT job blocks on "waiting for lock" indefinitely,
   not merely competing for cores. Before relaunching, verify workers drained;
-  in a container with no `ps`, scan `/proc/[0-9]*/cmdline`. Full in-container
-  cleanup recipe: `osb-work-nix-builds`.
+  verify workers drained; with no `ps`, scan `/proc/[0-9]*/cmdline`.
 
 ## Reporting (this operator audits claims)
 

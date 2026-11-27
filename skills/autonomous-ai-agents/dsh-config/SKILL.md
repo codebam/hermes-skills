@@ -8,7 +8,7 @@ platforms: [linux]
 metadata:
   hermes:
     tags: [dsh, deepseek-harness, credentials, routes, nixos, agents]
-    related_skills: [declarative-hermes-config, osb-work-nix-builds]
+    related_skills: [declarative-hermes-config]
 ---
 
 # dsh (DeepSeek Harness) configuration — codebam/nixos
@@ -69,17 +69,60 @@ metadata:
 
 ## Settings & profiles (0.2.x)
 
-- 0.2.x imports a legacy `~/.dsh/settings.yaml` into the FIRST-booting
-  profile and renames it `settings.yaml.imported`; per-profile settings and
-  routes then live in that profile's `cordis.patch.yml`. Repo activation
-  rewrites the managed settings file, so a switch re-arms the import — a
-  "disappeared" settings.yaml is the designed cycle, not data loss.
-- Patch targets must be writable render targets: a read-only store symlink
-  cannot receive the import.
+- 0.2.x imports a legacy `~/.dsh/settings.yaml` once, into whichever
+  profile boots first while the file exists (the active profile), and
+  renames it `settings.yaml.imported`; per-profile settings and routes then
+  live in that profile's `cordis.patch.yml`. Repo activation rewrites the
+  managed settings file, so a switch re-arms the import — a "disappeared"
+  settings.yaml is the designed cycle, not data loss.
+- The import writes into the ACTIVE profile's patch, so the target must be
+  writable: against a home-manager store symlink the write is dropped while
+  the file is still renamed `.imported`, and the profile boots without the
+  routes — a TUI whose model picker shows only the built-in DeepSeek
+  provider is this symptom. Interactive profiles must get the llm-pi-ai
+  routes rendered into the managed patch itself (recipe in
+  `references/credentials-and-routes.md`), not only into settings.yaml.
+
+## Version bumps (core + TUI profile)
+
+- Core is `pkgs/dsh.nix`: bump `version`, the `fetchzip` hash
+  (`nix store prefetch-file --unpack --json <tgz>`), and `npmDeps` (build
+  once with `lib.fakeHash`, read `got` from the mismatch). Regenerate the
+  vendored `pkgs/dsh/package-lock.json` from the new tarball: delete
+  `devDependencies` from its `package.json`, then
+  `npm install --package-lock-only --omit=dev`.
+- `postInstall` substitutes upstream strings with `--replace-fail`: the
+  `node-addon-require-builtin` hook in dsh-app-boot's `lib/index.js` and
+  `lib/worker/profile-resolution-bootstrap.js`, dsh-terminal-bash's
+  `DEFAULT_BASH_SHELL`, and the minimal preset's persona prefix in
+  dsh-web-app. Fetch those packages at the new version and grep each anchor
+  before building — a rename fails the build, and a silent miss would ship
+  the broken default.
+- The TUI is NOT in the `@deepseek-ai/dsh` tarball. It is the external
+  bundle `@deepseek-harness-tui/dsh-tui`, installed per-profile in
+  `~/.dsh/profiles/dsh-tui` (user state, not home-manager). A core bump
+  alone breaks it: dsh logs `skipping profile bundle … incompatible with
+  dsh <version>` and boots without the TUI. Bump it in the same step with
+  `dsh plugin --profile dsh-tui add '@deepseek-harness-tui/dsh-tui@^<ver>'`
+  (forwards to pnpm), choosing the release whose `peerDependencies` name
+  the new core version. The profile is `dsh-tui`; `dsh tui` looks for a
+  profile named `tui` and errors.
+- Verify every touched profile composes:
+  `dsh --profile <dsh-tui|web> --dump-config > /dev/null` exits 0 and its
+  stderr has no `skipping profile bundle` line. A `patch: entry
+  "tool-ralph" not found` warning from the TUI bundle is benign — it
+  disables core rows that 0.2.1 no longer ships.
+- The bump is not verified until `nixos-rebuild build --flake
+  .#nixos-desktop` passes; `nix build .#dsh` alone covers neither the
+  home-manager wrapper nor the rendered profile patches.
+- A patch fix the user should see before the next switch can be applied
+  live, then proved: write the same bytes into the profile file and `diff`
+  the built store file against it — byte-identical means the next
+  activation only re-links it.
 
 ## Verify and activate
 
-- Build targeted derivations (see `osb-work-nix-builds`) and read the
+- Evaluate the changed derivations on the host and read the
   generated launcher scripts: confirm each sources the dsh loader and the
   guard exports `OPENCODE_API_KEY_2` only when the secret exists.
 - Host-side loader simulation: source the built loader with the real
@@ -87,6 +130,10 @@ metadata:
   print lengths, never values.
 - Run the repo lint gate before committing; commits are GPG-signed and push
   to origin/master per repo convention.
+- To prove what the TUI actually renders rather than what composes, run it
+  in a pty (terminal background + pty), submit `/model`, and read the pty
+  log; `Tab` cycles provider tabs and the strip is clipped at terminal
+  width, so count tabs only after cycling.
 - Activation is the human's call: `nh os switch` restarts dsh-web (its
   launcher changed) and the TUI picks up env on its next launch. Say this
   and stop.

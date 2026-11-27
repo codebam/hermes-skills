@@ -401,12 +401,39 @@ and the model ids each provider accepts on this box:
   external provider by name; a *directory* plugin is discovered under its
   `nix-managed-` symlink, so it can never match that name — install the
   provider through `extraPythonPackages` with a
-  `hermes_agent.memory_providers` entry point (built with the venv's
-  python312; the module enforces the interpreter). Providers load
+  `hermes_agent.memory_providers` entry point, built with the venv's own
+  interpreter (`services.hermes-agent.package.python.pkgs`). Nothing enforces
+  that: `pythonPath` is `lib.makeSearchPath sitePackagesPath
+  (python.pkgs.requiredPythonModules extraPythonPackages)`, and nixpkgs'
+  `hasPythonModule` keeps only derivations whose `pythonModule` IS the venv's
+  interpreter — one built from another family (a `python312Packages` package
+  under a 3.14 venv) is dropped from PYTHONPATH silently, the wrapper still
+  carries a PYTHONPATH block, and Hermes reports "⚠ Memory provider
+  '<name>' is configured but not installed and not in the plugin catalog".
+  Prove it with `provider_present(name, HERMES_HOME)` under each build's
+  PYTHONPATH, not by reading the wrapper. Providers load
   independently of `memory_enabled`, get `prefetch()` / `queue_prefetch_all()`
   around every turn, and get **no** background-review fork (that nudge is
   gated on the native store), so any review cadence has to ride the
   provider's own prefetch output. Live shape: `home/hermes-agent-memory.nix`.
+- **The nix install must seed pm's tool facts, or every launch cries
+  "install out of sync".** `pm.check()` runs on every dispatch and compares
+  each required package in `pm/lock.json` against
+  `$HERMES_HOME/tools/facts.json`; the early return only holds while that
+  file does not exist, so the first lazily-installed package (chromium, for
+  the browser tool) makes every later launch print "install out of sync
+  (ffmpeg …; node …; npm …; ripgrep …) — this nix-managed install must
+  rebuild the artifact to fix" — a rebuild that cannot fix it, because the
+  nix build ships those tools on the wrapper's PATH and never writes facts.
+  Fix it with data, not a patch: symlink each tool into the store as
+  `<name>-<version>-<target>` and merge its row (`entry`, `version`,
+  `target`, `artifacts` = the lock's sha256 list, `env.PATH`) into
+  facts.json at activation, preserving pm's own rows. Verify by running
+  `pm.check()` with `HERMES_RUNTIME_DIR` pointed at a copy of the store
+  before and after — the seeded copy returns `[]`. Live shape:
+  `home/hermes-pm-facts.nix`; keep the activation value a single derivation
+  call, since an inline snippet carrying several store paths trips Nix's
+  211-character store-name limit through toFile reference naming.
 - **A plugin terminal backend that mounts a workspace must be
   session-isolated.** Core keys the container cache by the ambient session
   context (`tools.terminal_tool._resolve_container_task_id` ->

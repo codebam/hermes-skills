@@ -52,15 +52,12 @@ metadata:
 
 ## Execution context (Hermes sessions)
 
-- The session shell may already BE the host: when a session's workspace
-  would expose a host-protected path (e.g. `/home/codebam`, which holds
-  `.gnupg`), OpenSandbox refuses to sandbox and runs commands on the host
-  shell as codebam — the stream announces it (`[opensandbox] this session's
-  workspace cannot be sandboxed ...`). Probe `hostname`, `id`, and
-  `ls -l /var/run/tailscale/tailscaled.sock` before assuming which mode you
-  are in — don't hunt for a way out of a sandbox that isn't there.
-- In host-fallback mode every check below runs directly from the session
-  shell (reads as codebam; the one mutation is the user's `run0` command).
+- Hermes sessions run on the host shell as codebam — the OpenSandbox terminal
+  backend was removed — so every check below runs directly from the session
+  shell. Probe `hostname`, `id`, and
+  `ls -l /var/run/tailscale/tailscaled.sock` before assuming a mode: a dsh
+  session is the one that is still sandboxed. The one mutation is the user's
+  `run0` command.
 
 ## Exposing something — procedure
 
