@@ -59,8 +59,7 @@ Migrates opencode history + projects into Hermes: sessions/messages into `state.
 
 ## Pitfalls
 
-- Write via `hermes_state_registry.acquire()` + `append_messages_batch(chunk_rows≈200)` — the FTS5
-  triggers index automatically; never raw-insert without them.
+- Write via the Hermes persistence API (`persistence_assembly.open_persistence(profile_scope())` → `p.sessions.create` / `p.messages.append_batch(chunk_rows≈200)` — `hermes_state_registry.acquire()` and `SessionDB.append_messages_batch` are deprecated/removed in newer Hermes builds) so FTS5 triggers index automatically; never raw-insert messages without them.
 - Reasoning is NOT in FTS by design; keeping it in its own column keeps search clean and
   `--include-reasoning` roughly doubles db size.
 - Size: 145k messages with a 1500-char output cap ≈ 479MB `state.db` (mostly FTS/trigram indexes).

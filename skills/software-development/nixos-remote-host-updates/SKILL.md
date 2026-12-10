@@ -83,6 +83,12 @@ exists to prevent). Chain worktree + build with `&&` or `set -e`; a build
   shipped. Expect many minutes even mostly cached, and run it backgrounded
   with a completion notify — piping through `| tail` buffers everything, so
   a quiet log is not a stall.
+- When triggering a long build on a remote builder whose login shell is
+  nushell (e.g. `nixos-server`), pipe the setup script via `ssh <builder>
+  'bash -s'` (avoids nushell parsing `&&` / redirections) and launch the
+  build in a `systemd-run --user` transient unit with `--out-link
+  /tmp/<host>-cache` and `StandardOutput`/`StandardError=append:/tmp/<unit>.log`
+  so the build survives tool timeouts and stays GC-rooted for `nix-serve`.
 - Evaluate before building: `nix eval --raw
   .#nixosConfigurations.<host>.config.system.build.toplevel` from the
   worktree takes ~30 s and fails loudly on a revision that does not
@@ -158,9 +164,9 @@ have and require a positive answer before trusting any zero.
 
 `nixos-rebuild switch --flake .#<host> --elevate=run0` — or, the house form
 these hosts print in their README, `nh os switch` run from the repo root.
-Elevation is polkit-gated, so a remote shell cannot complete it — hand it
-to the user at the seat. On the Deck, root login over SSH is denied and
-`run0` there wants an interactive prompt.
+Polkit allows passwordless `wheel` elevation (including `run0` over SSH), but
+system activation remains reserved for the human per repo `AGENTS.md` — build,
+push, and hand over the exact switch command.
 
 ## Verify no compilation happened
 

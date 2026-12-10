@@ -12,7 +12,7 @@ metadata:
 
 # NixOS flake maintenance (codebam/nixos)
 
-Repo: `/persistent/etc/nixos`. Hosts: nixos-desktop, nixos-laptop, nixos-steamdeck, plus `homeConfigurations."droid@debian"`. Shared config lives in `home/` and `modules/`; per-host dirs sit at the top level.
+Repo: `/persistent/etc/nixos`. Hosts: nixos-desktop, nixos-laptop, nixos-steamdeck (shared `./modules`), `nixos-server` (standalone `./server/configuration`, does NOT import `./modules`), plus `homeConfigurations."droid@debian"`. Shared home config lives in `home/`; per-host dirs sit at the top level.
 
 ## When to Use
 
@@ -25,7 +25,7 @@ Repo: `/persistent/etc/nixos`. Hosts: nixos-desktop, nixos-laptop, nixos-steamde
 ## Standing preferences
 
 - When a package in the closure breaks its build, prefer REMOVING the dependency over repairing the broken package (no patches, overlays, or `doCheck = false` workarounds unless asked). Show where the package is used and what is lost, then remove it; only add a replacement binding or tool when the user asks.
-- One edit to a shared module (`home/`, `shell-common.nix`) covers all three hosts and the droid home config — make the change once, don't repeat it per host.
+- One edit to a shared module (`home/`, `shell-common.nix`) covers desktop, laptop, steamdeck, and (where imported) `nixos-server` / droid — make the change once, don't repeat it per host. Exception: `nixos-server` does not import `./modules`, so system-level changes in `modules/` (security/polkit, users, nix settings) must also be applied in `server/configuration/` and verified with `nix build .#checks.x86_64-linux.lint .#nixosConfigurations.nixos-desktop.config.system.build.toplevel .#nixosConfigurations.nixos-server.config.system.build.toplevel --no-link`.
 
 ## Procedure: stop depending on package X
 
@@ -165,3 +165,6 @@ change.
 - A flake input that tracks a branch (`github:owner/repo/main`) changes its internal `nix/*.nix` signatures on any `nix flake update`, including one the user did not make for that input. A hand-rolled `callPackage` of an input's internal file is therefore a standing breakage risk: prefer the module option/passthru, and re-read the file's argument list at every lock bump that touches `nix/`.
 - The trace names the input's store source, not the repo that owns the failing call. Read the store file for the signature, but grep the user's repo for the call site before concluding upstream broke — blaming upstream sends the fix to the wrong file, and a missing argument defined in upstream's own `let` block can never arrive through `callPackage` anyway.
 - A `runCommand` that produces a FILE output must create it with `cat <store-file> > $out`, not `cp <store-file> $out`: `cp` preserves the source's 0444 store mode, so the next append or redirect into `$out` dies with "Permission denied" and the builder fails. Same trap when seeding an output from a `writeText`/`writeShellScript` path.
+- Always check `git status --short` before committing in `/persistent/etc/nixos` and commit with `git commit --only -- <paths>` when other files are already staged — concurrent agent sessions share the repo and leave unrelated staged changes in the index that a bare `git commit` would sweep in.
+- Pass `/persistent/etc/nixos/...` (not `/etc/nixos/...`) to `patch` and `write_file` — `/etc/nixos` is a symlink to `/persistent/etc/nixos`, and the `/etc/` path guard refuses direct writes under `/etc/...`.
+- Never rely on `$SHELL` in `tmux` options or bindings (pin `programs.tmux.shell` per user and reference `${config.programs.tmux.shell}` in bindings) — `nix-direnv`'s `nix print-dev-env` exports stdenv's non-interactive `pkgs.bash` as `SHELL`, so starting `tmux` from a flake directory otherwise spawns bash without readline/`progcomp` (`shopt: progcomp: invalid shell option name` and literal `\[`/`\]` PS1 escapes).

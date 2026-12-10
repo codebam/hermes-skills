@@ -9,7 +9,7 @@ pinned source (`references/reading-hermes-source.md`).
 
 | Change | File |
 |---|---|
-| Capability keys (`web.*`, `memory.*`, `agent.*`) | `home/hermes.nix` → `settings` |
+| Capability keys (`web.*`, `memory.*`, `agent.*`, `skills.disabled`) | `home/hermes.nix` → `settings` |
 | MCP servers | `home/hermes.nix` → `mcpServers` (mirrors `config.yaml` → `mcp_servers`) |
 | Credentials → `$HERMES_HOME/.env` | `desktop/configuration/sops.nix` → secret declarations + `templates."hermes-env"` |
 | Credential for a shared service | the service's launcher in the shared import file — a runtime `/run/secrets/<name>` read, not the `.env` template (section below) |
@@ -165,6 +165,46 @@ Facts that decide routing:
   launcher's interpreter (the store wrapper exports `HERMES_PYTHON`):
   `$HERMES_PYTHON -c "from mcp.client import streamable_http"`.
 
+## Declarative skill disabling (`skills.disabled`)
+
+- **Config key:** `services.hermes-agent.settings.skills.disabled = [ ... ];`
+  in `home/hermes.nix` (per-platform overrides live under
+  `skills.platform_disabled.<platform>`). Because `configMergeScript.nix`
+  replaces arrays declared in `settings`, Nix owns the full list cleanly on
+  every activation across all hosts that enable Hermes.
+- **Matching rules** (`agent/skill_utils.py` → `get_disabled_skill_names`,
+  `is_disabled_entry`):
+  - `ESSENTIAL_SKILLS` (`{"hermes-agent"}`) is subtracted unconditionally and
+    cannot be disabled.
+  - Each entry matches a skill's declared `name` OR its `load_name`
+    (`category/name` ONLY when same-tier duplicates exist on disk). A bare
+    name disables every copy on every host; a qualified `category/name`
+    disables only that duplicate copy and will NOT match on a host where
+    only one copy exists (because its `load_name` is bare `name`).
+- **Deleting legacy/optional skills on disk (`0555` store permissions):**
+  - Older bundled/optional skills synced from `/nix/store` keep read-only
+    (`0555`) directory permissions, causing `skill_manage(action='delete')`
+    (`shutil.rmtree`) to fail with `PermissionError`.
+  - Remove them declaratively with an idempotent `home.activation` entry
+    ordered after `["writeBoundary" "hermesAgentSetup"]` (live shape:
+    `home.activation.hermesLegacySkillsCleanup` in `home/hermes.nix`):
+    ensure parent dir writability (`[ -w "$parent" ] || run chmod u+w "$parent"`),
+    run `chmod -R u+w "$target"` before `rm -rf "$target"`, and prune emptied
+    category dirs with `rmdir --ignore-fail-on-non-empty`.
+  - Verify the rendered `home.activation.<name>.data` script with `bash -n`
+    and a two-pass dry-run against a throwaway `0555` directory tree
+    containing both targeted and kept custom skills.
+- **Auditing active skills by origin** before asking the user to prune:
+  1. Call `skills_list()` for the live active set (already excludes
+     OS-mismatched skills such as macOS-only `apple/*`).
+  2. Cross-reference `$HERMES_HOME/skills/*/SKILL.md` (via `search_files` /
+     `read_file`, not a bwrap `terminal` shell whose synthetic home hides
+     `$HOME/.hermes`) against the pinned flake source's `skills/` (currently
+     bundled), `optional-skills/` (official optional), and
+     `$HERMES_HOME/skills/.bundled_manifest` (previously synced bundled
+     skills). Skills outside those sets are custom/user-authored — group them
+     separately so the user does not accidentally disable host-specific skills.
+
 ## Built-ins beat skills for API capabilities
 
 Before writing a skill around an external API, grep the pinned store for a
@@ -186,3 +226,46 @@ around the same API loses caching, capability routing, keyless rescue, and
   always-in-context facts: a silent recall miss reads as confident wrong
   behaviour. Standing facts → `environment_hint`; durable knowledge → the
   shared graph.
+
+## Local `llama-server` models across the harness fleet
+
+Adding a local GGUF model to the desktop's `llama-server` router (`:8080`)
+touches two files and four harnesses:
+
+1. **Download and permissions.** Store GGUFs under `/games/models/<family>/`
+   (owned by `codebam:users`) and run `chmod -R a+rX` on the directory itself
+   (not just the `.gguf` files) — a restrictive umask creates `mkdir -p`
+   directories as `0700`, causing the `llama-cpp` system user (uid 590) to
+   fail with `Permission denied` at load time. Verify exact byte sizes
+   against Hugging Face's tree API.
+2. **Smoke-test before editing Nix.** When `llama-cpp.service` is inactive
+   (or VRAM is free), resolve the store `llama-server` binary from
+   `systemctl cat llama-cpp.service`, write a temporary `models-preset` INI
+   in `$TMPDIR`, launch on an ephemeral loopback port (e.g. `127.0.0.1:18081`),
+   check `/sys/class/drm/card*/device/mem_info_vram_used` for comfortable
+   headroom alongside Viewport + Chrome, and send a `/v1/chat/completions`
+   request to verify loading, speculative decoding acceptance, and
+   `reasoning_content` parsing.
+3. **Add the router preset** in `desktop/configuration/services.nix` under
+   `llamaPresets` (`llama-models.ini`). Override only keys that differ from
+   `[*]`; set `load-on-startup = false` unless it should replace the default
+   startup model.
+   - **DFlash2 drafts (`spec-type = draft-dflash2`)**: set
+     `spec-draft-n-max` to `block_size - 1` (e.g. `7` for block size `8`) —
+     `llama-server` defaults to `3`, capping mean acceptance length at `4.0`.
+   - **Embedded MTP (`spec-type = draft-mtp`)**: verify the GGUF header
+     actually carries `nextn_predict_layers` / `blk.*.nextn.*` tensors before
+     enabling it; quants that strip the MTP head should stay on `ngram-mod`.
+4. **Register in all four harnesses** in `home/agents.nix` (three edit sites):
+   - `piModels.providers.llama-cpp.models` — updates **pi** and
+     automatically projects into `hermesProviderModels.llama-cpp` for
+     **Hermes** (`supports_vision` is derived from `"image"` in `input`).
+   - `llm-pi-ai.providers.llama-cpp.models` — **dsh**.
+   - `provider.llama-cpp.models` — **opencode**.
+   Set harness context windows to `ctx-size - 16384` (16k output headroom),
+   and for text-only models set `input = [ "text" ]` and `attachment = false`.
+5. **Verify.** Run `nix fmt`, `nix build .#checks.x86_64-linux.lint --no-link`,
+   eval Hermes's projected `providers.llama-cpp.models.<id>`, and build
+   `.#nixosConfigurations.nixos-desktop.config.system.build.toplevel` with
+   `nix build --no-link` (`nixos-rebuild build` does not accept
+   `--no-out-link`).
